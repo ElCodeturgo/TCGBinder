@@ -10,6 +10,13 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Cinzel:wght@700;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="logo.png" />
   <link rel="stylesheet" href="styles.css" />
+
+  <!-- Firebase App & Services (v10 compat) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
+  <script src="firebase-config.js"></script>
 </head>
 <body>
 
@@ -52,7 +59,7 @@
           🔥 Subastas en Vivo <span class="nav-badge-pill" id="navAuctionCount">1</span>
         </button>
         <button type="button" class="nav-link admin-only hidden" id="navBtnAdmin" onclick="app.openAdminModal()">
-          👑 Panel Admin & Telegram
+          👑 Panel de Administración
         </button>
       </div>
 
@@ -138,8 +145,8 @@
           <div class="feature-item">
             <span class="feat-icon">🤖</span>
             <div>
-              <strong>Bot de Telegram</strong>
-              <small>Notificación en tiempo real</small>
+              <strong>Atención Inmediata</strong>
+              <small>Confirmación de stock y apartado</small>
             </div>
           </div>
         </div>
@@ -618,23 +625,59 @@
       <!-- Tab Content: Administrador -->
       <div class="auth-tab-content hidden" id="contentRoleAdmin">
         <p class="auth-helper-text">
-          Acceso exclusivo para el personal de TCGBinder Tuxtepec (gestión de stock, subastas y bot de Telegram).
+          Acceso exclusivo para administradores autorizados (César Vallejo y Francisco Cid).
         </p>
 
         <form id="adminLoginForm" onsubmit="app.submitAdminLogin(event)">
           <div class="form-group">
             <label for="adminEmail">Correo del Administrador:</label>
-            <input type="email" id="adminEmail" value="admin@tcgbinder.com" required />
+            <input type="email" id="adminEmail" placeholder="cesarvallejo2204@gmail.com o pako032@gmail.com" required />
           </div>
           <div class="form-group">
             <label for="adminPass">Contraseña:</label>
-            <input type="password" id="adminPass" value="admin123" required />
+            <input type="password" id="adminPass" placeholder="Contraseña de administrador" required />
           </div>
           <button type="submit" class="btn-primary" style="width:100%; margin-top:0.75rem;">
             Entrar al Panel de Control
           </button>
         </form>
       </div>
+    </div>
+  </div>
+
+  <!-- ========================================================
+       MODAL: CAMBIO OBLIGATORIO DE CONTRASEÑA ADMIN
+       ======================================================== -->
+  <div class="modal-backdrop hidden" id="changePasswordModal">
+    <div class="modal-dialog auth-dialog" onclick="event.stopPropagation()">
+      <div class="modal-header">
+        <h3 style="color:var(--gold);">🔐 Actualización de Contraseña Admin</h3>
+      </div>
+      <p class="auth-helper-text" style="margin-top:0.5rem;">
+        Bienvenido a la administración de TCGBinder. Por seguridad de la tienda y protección del inventario, debes actualizar tu contraseña temporal (<strong>tcgbinder01</strong>) antes de continuar.
+      </p>
+      <form id="changePasswordForm" onsubmit="app.submitChangePassword(event)">
+        <div class="form-group">
+          <label for="changePassEmail">Correo de Administrador:</label>
+          <input type="email" id="changePassEmail" readonly style="background:rgba(255,255,255,0.05); color:var(--text-secondary);" />
+        </div>
+        <div class="form-group">
+          <label for="changePassCurrent">Contraseña Temporal Actual:</label>
+          <input type="password" id="changePassCurrent" value="tcgbinder01" required />
+        </div>
+        <div class="form-group">
+          <label for="changePassNew">Nueva Contraseña (mínimo 6 caracteres):</label>
+          <input type="password" id="changePassNew" placeholder="Tu nueva contraseña segura" minlength="6" required />
+        </div>
+        <div class="form-group">
+          <label for="changePassConfirm">Confirmar Nueva Contraseña:</label>
+          <input type="password" id="changePassConfirm" placeholder="Repite la nueva contraseña" minlength="6" required />
+        </div>
+        <div id="changePassError" class="auth-helper-text hidden" style="color:#ef4444; font-weight:600; margin-bottom:0.5rem;"></div>
+        <button type="submit" class="btn-primary" style="width:100%; margin-top:0.75rem;">
+          💾 Guardar Nueva Contraseña y Acceder
+        </button>
+      </form>
     </div>
   </div>
 
@@ -919,20 +962,20 @@ MainDeck:
     </div>
   </div>
 
-  <!-- Modal: Enviar Solicitud de Cotización de Baraja a Telegram -->
+  <!-- Modal: Enviar Solicitud de Cotización de Baraja a Bodega -->
   <div class="modal-backdrop hidden" id="submitQuoteModal">
     <div class="modal-dialog modal-dialog-quote-submit">
       <div class="modal-header">
         <div class="modal-title-with-badge">
           <h3>📑 Enviar Cotización de Baraja a Tienda</h3>
-          <span class="badge-deck-format">Telegram + WhatsApp</span>
+          <span class="badge-deck-format">Revisión en Bodega</span>
         </div>
         <button type="button" class="btn-close-modal" onclick="app.closeSubmitQuoteModal()">&times;</button>
       </div>
 
       <div class="modal-body-quote-submit">
         <p style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:1rem; line-height:1.45;">
-          Enviaremos los detalles completos de tu baraja a nuestro equipo de bodega por <strong>Telegram</strong>. Analizaremos las cartas que no tenemos en existencia para conseguirlas y te responderemos directamente por <strong>WhatsApp</strong>.
+          Enviaremos los detalles completos de tu baraja a nuestro equipo de bodega. Analizaremos las cartas que no tenemos en existencia para conseguirlas y te responderemos directamente por <strong>WhatsApp</strong> o correo.
         </p>
 
         <!-- Resumen Mini de la Baraja -->
@@ -986,8 +1029,8 @@ MainDeck:
         <!-- Rellenado dinámicamente -->
       </div>
 
-      <div class="telegram-alert-succ">
-        <span>🤖 <strong>Notificación Enviada:</strong> La ficha de este pedido fue transmitida en tiempo real al Bot de Telegram del equipo de TCGBinder.</span>
+      <div class="telegram-alert-succ" style="background: rgba(16, 185, 129, 0.1); border-color: rgba(16, 185, 129, 0.3); color: #34d399;">
+        <span>📦 <strong>Apartado en Bodega Central:</strong> Las cartas de tu pedido han sido reservadas y el equipo de TCGBinder Tuxtepec ya tiene tu orden en cola de preparación.</span>
       </div>
 
       <button type="button" class="btn-primary" style="width:100%; margin-top:1rem;" onclick="app.closeOrderSuccessModal()">
@@ -1264,5 +1307,12 @@ MainDeck:
 
   <script src="inventory_data.js"></script>
   <script src="client.js"></script>
+  <script>
+    if (typeof app === 'undefined') {
+      const s = document.createElement('script');
+      s.src = 'app.js';
+      document.body.appendChild(s);
+    }
+  </script>
 </body>
 </html>

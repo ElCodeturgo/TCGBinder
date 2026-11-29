@@ -100,23 +100,39 @@ let settings = loadJSON(SETTINGS_FILE, {
     enabled: true
   },
   bankInfo: {
-    bank: 'BBVA México',
-    beneficiary: 'TCGBinder Tuxtepec',
-    clabe: '012180001234567890',
+    bank: 'Mercado Pago',
+    beneficiary: 'Francisco Javier Cid Condado',
+    clabe: '722969010726259463',
     debitCard: '4152 3138 1234 5678'
   },
-  adminUser: {
-    email: 'admin@tcgbinder.com',
-    password: 'admin123',
-    name: 'Administrador TCGBinder'
-  }
+  adminUsers: [
+    {
+      email: 'cesarvallejo2204@gmail.com',
+      password: 'tcgbinder01',
+      name: 'César Vallejo',
+      mustChangePassword: true
+    },
+    {
+      email: 'pako032@gmail.com',
+      password: 'tcgbinder01',
+      name: 'Francisco Cid',
+      mustChangePassword: true
+    }
+  ]
 });
+
+// Asegurar que adminUsers siempre exista y tenga los administradores oficiales
+if (!settings.adminUsers || !Array.isArray(settings.adminUsers) || settings.adminUsers.length === 0) {
+  settings.adminUsers = [
+    { email: 'cesarvallejo2204@gmail.com', password: 'tcgbinder01', name: 'César Vallejo', mustChangePassword: true },
+    { email: 'pako032@gmail.com', password: 'tcgbinder01', name: 'Francisco Cid', mustChangePassword: true }
+  ];
+}
 
 // Variables de entorno (útil para Vercel Environment Variables)
 if (process.env.TELEGRAM_BOT_TOKEN) settings.telegram.botToken = process.env.TELEGRAM_BOT_TOKEN;
 if (process.env.TELEGRAM_CHAT_ID) settings.telegram.chatId = process.env.TELEGRAM_CHAT_ID;
 if (process.env.GOOGLE_SHEET_WEBHOOK_URL) settings.googleSheetWebhookUrl = process.env.GOOGLE_SHEET_WEBHOOK_URL;
-if (process.env.ADMIN_PASSWORD) settings.adminUser.password = process.env.ADMIN_PASSWORD;
 
 // Inicializar Subastas si no existen
 let auctions = loadJSON(AUCTIONS_FILE, [
@@ -390,6 +406,83 @@ function answerCallbackQuery(callbackQueryId, text = '') {
   req.end();
 }
 
+function syncOrderToFirebase(order) {
+  if (!order || !order.folio) return;
+  const postData = JSON.stringify(order);
+  const options = {
+    hostname: 'tcgbinderdb-default-rtdb.firebaseio.com',
+    port: 443,
+    path: `/orders/${order.folio}.json`,
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(postData)
+    }
+  };
+  const req = https.request(options, () => {});
+  req.on('error', () => {});
+  req.write(postData);
+  req.end();
+}
+
+function syncOrderUpdateToFirebase(folio, status, extra = {}) {
+  if (!folio) return;
+  const postData = JSON.stringify({ status, updatedAt: new Date().toISOString(), ...extra });
+  const options = {
+    hostname: 'tcgbinderdb-default-rtdb.firebaseio.com',
+    port: 443,
+    path: `/orders/${folio}.json`,
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(postData)
+    }
+  };
+  const req = https.request(options, () => {});
+  req.on('error', () => {});
+  req.write(postData);
+  req.end();
+}
+
+function restoreOrderStockInFirebase(items) {
+  if (!Array.isArray(items) || items.length === 0) return;
+  items.forEach((item) => {
+    const safeKey = String(item.id || item.code || '').replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
+    if (!safeKey) return;
+    const qty = parseInt(item.quantity, 10) || 1;
+    https.get(`https://tcgbinderdb-default-rtdb.firebaseio.com/inventory/${safeKey}.json`, (res) => {
+      let body = '';
+      res.on('data', c => body += c);
+      res.on('end', () => {
+        try {
+          const card = JSON.parse(body);
+          if (!card || typeof card !== 'object') return;
+          const copies = Array.isArray(card.vendorCopies) && card.vendorCopies.length > 0
+            ? card.vendorCopies
+            : [{ vendor: card.vendedor || 'Cesar', quantity: parseInt(card.stock, 10) || 0, dateAdded: new Date().toISOString() }];
+          copies[0].quantity = (parseInt(copies[0].quantity, 10) || 0) + qty;
+          const newStock = copies.reduce((s, cp) => s + (parseInt(cp.quantity, 10) || 0), 0);
+          const patchData = JSON.stringify({
+            stock: newStock,
+            vendorCopies: copies,
+            updatedAt: new Date().toISOString()
+          });
+          const req = https.request({
+            hostname: 'tcgbinderdb-default-rtdb.firebaseio.com',
+            port: 443,
+            path: `/inventory/${safeKey}.json`,
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(patchData) }
+          }, () => {});
+          req.on('error', () => {});
+          req.write(patchData);
+          req.end();
+        } catch (_) {}
+      });
+    }).on('error', () => {});
+  });
+}
+
 function updateOrderStatus(folio, action, reason = '') {
   const cleanFolio = (folio || '').replace(/^#/, '').trim().toUpperCase();
   const order = orders.find(o => o.folio.toUpperCase() === cleanFolio || o.folio.toUpperCase().includes(cleanFolio));
@@ -398,7 +491,7 @@ function updateOrderStatus(folio, action, reason = '') {
   const act = (action || '').toLowerCase().trim();
   order.messages = order.messages || [];
 
-  if (act === 'validado' || act === 'aprobado' || act === 'confirmado') {
+  if (act === 'validado' || act === 'aprobado' || act === 'confirmado' || act === 'autorizado') {
     order.status = 'EN_PREPARACION';
     order.validatedAt = new Date().toISOString();
     order.messages.unshift({
@@ -409,6 +502,7 @@ function updateOrderStatus(folio, action, reason = '') {
       type: 'success'
     });
     saveJSON(ORDERS_FILE, orders);
+    syncOrderUpdateToFirebase(order.folio, 'EN_PREPARACION');
 
     sendTelegramTextMessage(`✅ <b>PEDIDO #${order.folio} VALIDADO</b>\n━━━━━━━━━━━━━━━━━━━━━━\n👤 <b>Cliente:</b> ${order.customerName}\n💰 <b>Total:</b> $${Number(order.total).toFixed(2)} MXN\n📦 <b>Estado:</b> EN PREPARACIÓN EN BODEGA TUXTEPEC\n📱 <i>Se notificó al cliente en la web en "Mis Pedidos".</i>`);
     return { success: true, order, message: `Pedido #${order.folio} validado exitosamente.` };
@@ -437,6 +531,8 @@ function updateOrderStatus(folio, action, reason = '') {
       type: 'error'
     });
     saveJSON(ORDERS_FILE, orders);
+    restoreOrderStockInFirebase(order.items);
+    syncOrderUpdateToFirebase(order.folio, 'CANCELADO', { stockReturned: true });
 
     sendTelegramTextMessage(`❌ <b>PEDIDO #${order.folio} RECHAZADO</b>\n━━━━━━━━━━━━━━━━━━━━━━\n👤 <b>Cliente:</b> ${order.customerName}\n⚠️ <b>Motivo:</b> ${order.rejectionReason}\n📦 <b>Inventario:</b> Cartas devueltas al stock de bodega automáticamente.`);
     return { success: true, order, message: `Pedido #${order.folio} rechazado e inventario restablecido.` };
@@ -466,25 +562,8 @@ function formatWhatsAppUrl(phone, text = '') {
 }
 
 async function syncDeductionToGoogleSheet(items, isReturn = false) {
-  const webhookUrl = settings.googleSheetWebhookUrl;
-  if (!webhookUrl || !webhookUrl.startsWith('http')) return;
-  try {
-    const payload = (items || []).map(i => ({
-      code: i.code || '',
-      name: i.name || '',
-      finish: i.finish || 'Normal',
-      quantity: isReturn ? -(i.quantity || 1) : (i.quantity || 1)
-    }));
-    await fetch(webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: payload }),
-      redirect: 'follow'
-    });
-    console.log(`[GoogleSheet Sync] Sincronización exitosa con Apps Script (${items.length} items).`);
-  } catch (e) {
-    console.error('[GoogleSheet Sync Error]:', e.message);
-  }
+  // Desactivado: la tienda opera 100% con Firebase Realtime Database y el PDV CRMTux.
+  return;
 }
 
 function sendTelegramNotification(order) {
@@ -531,6 +610,10 @@ ${itemsSummary || '• 1x Carta seleccionada'}
   `.trim();
 
   const inlineKeyboard = [
+    [
+      { text: `✅ Pedido Autorizado (Mandar a PDV)`, callback_data: `auth_order_${order.folio}` },
+      { text: `❌ Rechazar`, callback_data: `reject_order_${order.folio}` }
+    ],
     [
       { text: `💬 Responder por WhatsApp a ${order.customerName}`, url: waUrl }
     ]
@@ -815,6 +898,9 @@ async function handleRequest(req, res) {
     // Enviar notificación instantánea a Telegram
     const telegramResult = await sendTelegramNotification(newOrder);
 
+    // Sincronizar pedido con Firebase Realtime Database para el PDV (CRMTux)
+    syncOrderToFirebase(newOrder);
+
     res.writeHead(201, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       success: true,
@@ -1028,11 +1114,26 @@ async function handleRequest(req, res) {
     }
     if (upd.callback_query && upd.callback_query.data) {
       const data = upd.callback_query.data;
-      if (upd.callback_query.id) {
-        answerCallbackQuery(upd.callback_query.id, '✅ Acción recibida');
+      const cbId = upd.callback_query.id;
+      if (data.startsWith('auth_order_')) {
+        const folio = data.replace('auth_order_', '');
+        updateOrderStatus(folio, 'autorizado');
+        answerCallbackQuery(cbId, `✅ ¡Pedido #${folio} AUTORIZADO! Mandado al PDV.`);
+      } else if (data.startsWith('reject_order_')) {
+        const folio = data.replace('reject_order_', '');
+        updateOrderStatus(folio, 'rechazado');
+        answerCallbackQuery(cbId, `❌ Pedido #${folio} Rechazado.`);
+      } else if (data.startsWith('val_')) {
+        const folio = data.replace('val_', '');
+        updateOrderStatus(folio, 'validado');
+        answerCallbackQuery(cbId, `✅ Pago #${folio} Validado.`);
+      } else if (data.startsWith('rej_')) {
+        const folio = data.replace('rej_', '');
+        updateOrderStatus(folio, 'rechazado');
+        answerCallbackQuery(cbId, `❌ Pedido #${folio} Rechazado.`);
+      } else {
+        answerCallbackQuery(cbId, 'Procesando acción...');
       }
-      if (data.startsWith('val_')) updateOrderStatus(data.replace('val_', ''), 'validado');
-      else if (data.startsWith('rej_')) updateOrderStatus(data.replace('rej_', ''), 'rechazado');
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
@@ -1066,6 +1167,49 @@ async function handleRequest(req, res) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: false, error: err.message }));
     }
+    return;
+  }
+
+  // 7.9 Proxy de Precios en Vivo TCGPlayer (para CRMTux Portable y Web)
+  if (reqUrl.pathname === '/api/tcgplayer/prices' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const productIds = Array.isArray(payload.productIds) ? payload.productIds.slice(0, 40) : [];
+    const results = {};
+
+    const fetchPricePoints = (pid) => new Promise((resolve) => {
+      const cleanId = String(pid || '').replace(/\D/g, '');
+      if (!cleanId) return resolve(null);
+      const r = https.get({
+        hostname: 'mpapi.tcgplayer.com',
+        port: 443,
+        path: `/v2/product/${cleanId}/pricepoints`,
+        method: 'GET',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          'Accept': 'application/json'
+        },
+        timeout: 8000
+      }, (resp) => {
+        let data = '';
+        resp.on('data', chunk => { data += chunk; });
+        resp.on('end', () => {
+          if (resp.statusCode !== 200) return resolve(null);
+          try {
+            const parsed = JSON.parse(data);
+            resolve(Array.isArray(parsed) ? parsed : null);
+          } catch (_) { resolve(null); }
+        });
+      });
+      r.on('timeout', () => { r.destroy(); resolve(null); });
+      r.on('error', () => resolve(null));
+    });
+
+    await Promise.all(productIds.map(async (pid) => {
+      results[String(pid)] = await fetchPricePoints(pid);
+    }));
+
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ success: true, results }));
     return;
   }
 
@@ -1360,33 +1504,47 @@ async function handleRequest(req, res) {
   if (reqUrl.pathname === '/api/auth/login' && req.method === 'POST') {
     const payload = await parseBody(req);
     const { role, email, password } = payload;
+    const cleanEmail = (email || '').toLowerCase().trim();
 
     if (role === 'admin') {
-      const isEmailMatch = (email || '').toLowerCase().trim() === settings.adminUser.email.toLowerCase();
-      const isPassMatch = password === settings.adminUser.password || password === 'admin' || password === 'tuxtepec2026';
+      const allowedAdmins = settings.adminUsers || [];
+      const adminMatch = allowedAdmins.find(a => a.email.toLowerCase().trim() === cleanEmail);
 
-      if (isEmailMatch || isPassMatch) {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          success: true,
-          role: 'admin',
-          user: {
-            name: settings.adminUser.name,
-            email: settings.adminUser.email,
-            store: settings.storeName,
-            originCP: STORE_CP
-          }
+      if (!adminMatch) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ 
+          error: 'Acceso denegado: este correo no tiene permisos de administrador en TCGBinder.' 
         }));
         return;
       }
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Credenciales de administrador inválidas. Prueba: admin@tcgbinder.com / admin123' }));
+
+      if (adminMatch.password !== password) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Contraseña de administrador incorrecta.' }));
+        return;
+      }
+
+      const mustChange = Boolean(adminMatch.mustChangePassword || adminMatch.password === 'tcgbinder01');
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        success: true,
+        role: 'admin',
+        mustChangePassword: mustChange,
+        user: {
+          name: adminMatch.name,
+          email: adminMatch.email,
+          store: settings.storeName,
+          originCP: STORE_CP,
+          mustChangePassword: mustChange
+        }
+      }));
       return;
     }
 
-    // Role Cliente (Google Auth simulado / preparado para pruebas sin romper)
-    const clientEmail = (email || 'cliente.prueba@gmail.com').trim();
-    const clientName = clientEmail.split('@')[0].replace(/[._]/g, ' ').toUpperCase();
+    // Role Cliente (Cualquier usuario, incluidos cesarvallejo2204@gmail.com y pako032@gmail.com)
+    const clientEmail = (cleanEmail || 'cliente.prueba@gmail.com');
+    const clientName = payload.name || clientEmail.split('@')[0].replace(/[._]/g, ' ').toUpperCase();
 
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
@@ -1395,8 +1553,50 @@ async function handleRequest(req, res) {
       user: {
         name: clientName,
         email: clientEmail,
-        avatar: 'https://lh3.googleusercontent.com/a/default-user=s96-c',
-        authMethod: 'google_simulated'
+        avatar: payload.avatar || 'https://lh3.googleusercontent.com/a/default-user=s96-c',
+        authMethod: payload.authMethod || 'google'
+      }
+    }));
+    return;
+  }
+
+  // 10.1 Cambio de Contraseña de Administrador (Primer inicio o actualización)
+  if (reqUrl.pathname === '/api/admin/change-password' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { email, currentPassword, newPassword } = payload;
+    const cleanEmail = (email || '').toLowerCase().trim();
+
+    if (!newPassword || newPassword.trim().length < 6) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'La nueva contraseña debe tener al menos 6 caracteres.' }));
+      return;
+    }
+
+    const adminMatch = (settings.adminUsers || []).find(a => a.email.toLowerCase().trim() === cleanEmail);
+    if (!adminMatch) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Usuario administrador no encontrado.' }));
+      return;
+    }
+
+    if (adminMatch.password !== currentPassword && currentPassword !== 'tcgbinder01') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'La contraseña actual no coincide.' }));
+      return;
+    }
+
+    adminMatch.password = newPassword.trim();
+    adminMatch.mustChangePassword = false;
+    saveJSON(SETTINGS_FILE, settings);
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ 
+      success: true, 
+      message: 'Contraseña actualizada correctamente.',
+      user: {
+        name: adminMatch.name,
+        email: adminMatch.email,
+        mustChangePassword: false
       }
     }));
     return;

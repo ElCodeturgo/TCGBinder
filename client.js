@@ -78,8 +78,9 @@ const app = {
       this.refreshMyOrders();
     }
 
-    // 3. Cargar catálogo desde la API
+    // 3. Cargar catálogo desde la API y sincronizar en tiempo real con Firebase RTDB
     await this.loadCatalog();
+    this.initFirebaseInventorySync();
 
     // 4. Iniciar temporizador de subastas
     setInterval(() => this.updateAuctionTimers(), 1000);
@@ -164,6 +165,79 @@ const app = {
         No se pudo conectar con el servidor local. Abre <a href="http://localhost:3000" style="color:var(--cyan); text-decoration:underline;">http://localhost:3000</a>.
       </div>`;
     }
+  },
+
+  // --- Sincronización de Inventario en Tiempo Real con Firebase RTDB (conectado al PDV CRMTux) ---
+  initFirebaseInventorySync() {
+    if (!window.tcgRtdb) return;
+    try {
+      window.tcgRtdb.ref('inventory').on('value', (snapshot) => {
+        const fbData = snapshot.val();
+        if (!fbData || typeof fbData !== 'object') return;
+        const fbCards = Object.values(fbData);
+        if (fbCards.length === 0) return;
+
+        const fbMap = new Map();
+        fbCards.forEach(c => {
+          if (c && c.id) fbMap.set(c.id, c);
+        });
+
+        const existingIds = new Set();
+        this.state.cards = this.state.cards.map(localCard => {
+          existingIds.add(localCard.id);
+          const remote = fbMap.get(localCard.id);
+          if (!remote) return localCard;
+          const isFoil = (remote.finish || localCard.finish || '').toLowerCase().includes('foil') || (remote.finish || localCard.finish || '').toLowerCase().includes('holo');
+          return {
+            ...localCard,
+            ...remote,
+            stock: parseInt(remote.stock, 10) || 0,
+            priceMXN: roundPriceCustom(Number(remote.priceMXN || localCard.priceMXN || 0), isFoil)
+          };
+        });
+
+        // Añadir cartas nuevas creadas desde el PDV CRMTux que no estaban en el catálogo base
+        fbCards.forEach(remote => {
+          if (remote && remote.id && !existingIds.has(remote.id)) {
+            const isFoil = (remote.finish || '').toLowerCase().includes('foil') || (remote.finish || '').toLowerCase().includes('holo');
+            this.state.cards.unshift({
+              tcg: 'Riftbound',
+              set: (remote.code || 'OGN').split('-')[0],
+              domain: 'Neutral',
+              cardType: 'Unit',
+              condition: 'Near Mint (NM)',
+              ...remote,
+              stock: parseInt(remote.stock, 10) || 0,
+              priceMXN: roundPriceCustom(Number(remote.priceMXN || 10), isFoil)
+            });
+          }
+        });
+
+        this.updateStockToggleUI();
+        this.initSpotlightBanner();
+        this.applyFilters();
+        this.populateAdminCardSelect();
+        console.log(`🔥 Tienda sincronizada en tiempo real con Firebase (${fbCards.length} cartas).`);
+      }, (err) => {
+        console.warn('Error escuchando inventario de Firebase RTDB:', err);
+      });
+    } catch (e) {
+      console.warn('Error iniciando sincronización de inventario Firebase:', e);
+    }
+  },
+
+  syncStockDeductionToFirebase(items) {
+    if (!window.tcgRtdb || !Array.isArray(items)) return;
+    items.forEach(item => {
+      const card = this.state.cards.find(x => x.id === item.id);
+      if (!card) return;
+      const safeKey = String(card.id).replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
+      const newStock = Math.max(0, parseInt(card.stock, 10) || 0);
+      window.tcgRtdb.ref(`inventory/${safeKey}`).update({
+        stock: newStock,
+        updatedAt: new Date().toISOString()
+      }).catch(err => console.warn('Firebase stock deduction error:', err));
+    });
   },
 
   // --- Filtros y Búsqueda ---
@@ -1002,21 +1076,23 @@ const app = {
       };
 
       this.saveOrderLocally(order);
-      // Sincronizar con Google Sheets webhook si está disponible
-      if (order.items && order.items.length) {
-        const webhookUrl = 'https://script.google.com/macros/s/AKfycbyuadS2NYYtsPOVDS93BzL8VbcwPRskyuGNLiI_8VFAtfmSUXQMrCIV6CHmPkKXjqcT/exec';
-        fetch(webhookUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            items: order.items.map(i => ({
-              code: i.code || '',
-              name: i.name || '',
-              finish: i.finish || 'Normal',
-              quantity: i.quantity || 1
-            }))
-          })
-        }).catch(err => console.warn('Error sincronizando Google Sheet en modo file:', err));
+      // Sincronización en tiempo real con Firebase (RTDB + Firestore) y descuento de stock
+      this.syncStockDeductionToFirebase(order.items);
+      if (window.tcgRtdb) {
+        try {
+          window.tcgRtdb.ref('orders/' + order.folio).set({
+            ...order,
+            syncedAt: new Date().toISOString()
+          });
+        } catch (_) {}
+      }
+      if (window.tcgDb) {
+        try {
+          window.tcgDb.collection('orders').doc(order.folio).set({
+            ...order,
+            syncedAt: new Date().toISOString()
+          }).catch(e => console.warn('Firebase order sync error:', e));
+        } catch (_) {}
       }
       this.state.cart = [];
       this.saveCart();
@@ -1061,6 +1137,24 @@ const app = {
 
         // 2. Guardar pedido en Mis Pedidos y Mensajes
         this.saveOrderLocally(data.order);
+        // Sincronización en la nube con Firebase (RTDB + Firestore) y descuento de stock
+        this.syncStockDeductionToFirebase(data.order.items);
+        if (window.tcgRtdb) {
+          try {
+            window.tcgRtdb.ref('orders/' + data.order.folio).set({
+              ...data.order,
+              syncedAt: new Date().toISOString()
+            });
+          } catch (_) {}
+        }
+        if (window.tcgDb) {
+          try {
+            window.tcgDb.collection('orders').doc(data.order.folio).set({
+              ...data.order,
+              syncedAt: new Date().toISOString()
+            }).catch(e => console.warn('Firebase order sync error:', e));
+          } catch (_) {}
+        }
         if (data.bankInfo) {
           this.state.bankInfo = { ...this.state.bankInfo, ...data.bankInfo };
         }
@@ -1152,8 +1246,58 @@ const app = {
   },
 
   async loginWithGoogle() {
-    // Simulación limpia lista para producción de Google Auth
-    const testEmail = prompt('Ingresa tu correo de Google para identificarte:', 'comprador.riftbound@gmail.com');
+    // Si Firebase Auth está inicializado con credenciales reales:
+    if (window.tcgAuth) {
+      try {
+        const provider = new firebase.auth.GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: 'select_account' });
+        const result = await window.tcgAuth.signInWithPopup(provider);
+        const fbUser = result.user;
+        const payload = {
+          role: 'cliente',
+          email: fbUser.email,
+          name: fbUser.displayName || fbUser.email.split('@')[0],
+          avatar: fbUser.photoURL || '',
+          uid: fbUser.uid,
+          authMethod: 'google_firebase'
+        };
+
+        if (window.location.protocol === 'file:') {
+          this.state.currentUser = payload;
+          this.closeAuthModal();
+          this.updateUserInterface();
+          this.showToast(`Bienvenido con Google, ${payload.name}.`);
+          return;
+        }
+
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (res.ok) {
+          this.state.currentUser = data.user || payload;
+          this.closeAuthModal();
+          this.updateUserInterface();
+          this.showToast(`Bienvenido con Google, ${this.state.currentUser.name}.`);
+        }
+        return;
+      } catch (err) {
+        console.error("Error en Firebase Google Sign-In:", err);
+        if (err.code === 'auth/popup-closed-by-user' || err.code === 'auth/cancelled-popup-request') {
+          return;
+        }
+        if (err.code === 'auth/unauthorized-domain') {
+          alert('⚠️ Dominio no autorizado en Firebase.\n\nPor favor ve a Firebase Console -> Authentication -> Settings -> Dominios autorizados y añade:\n' + window.location.hostname);
+          return;
+        }
+        this.showToast('Error en Google Sign-In: ' + (err.message || 'Verifica la consola'));
+      }
+    }
+
+    // Modo directo / de desarrollo si aún no se han pegado las credenciales de Firebase
+    const testEmail = prompt('🔥 [Google Sign-In]: Ingresa tu correo de Google para identificarte (puedes usar cualquier cuenta de cliente, o cesarvallejo2204@gmail.com / pako032@gmail.com):', 'cliente@gmail.com');
     if (!testEmail) return;
 
     if (window.location.protocol === 'file:') {
@@ -1161,7 +1305,7 @@ const app = {
       this.state.currentUser = { name: cleanName, email: testEmail, role: 'cliente' };
       this.closeAuthModal();
       this.updateUserInterface();
-      this.showToast(`Bienvenido de vuelta, ${cleanName}.`);
+      this.showToast(`Bienvenido, ${cleanName}.`);
       return;
     }
 
@@ -1176,14 +1320,14 @@ const app = {
         this.state.currentUser = data.user;
         this.closeAuthModal();
         this.updateUserInterface();
-        this.showToast(`Bienvenido de vuelta, ${data.user.name}.`);
+        this.showToast(`Bienvenido, ${data.user.name}.`);
       }
     } catch (e) {
       const cleanName = testEmail.split('@')[0].replace(/[._]/g, ' ').toUpperCase();
       this.state.currentUser = { name: cleanName, email: testEmail, role: 'cliente' };
       this.closeAuthModal();
       this.updateUserInterface();
-      this.showToast(`Bienvenido de vuelta, ${cleanName}.`);
+      this.showToast(`Bienvenido, ${cleanName}.`);
     }
   },
 
@@ -1224,19 +1368,30 @@ const app = {
     event.preventDefault();
     const email = document.getElementById('adminEmail')?.value.trim();
     const password = document.getElementById('adminPass')?.value.trim();
+    const cleanEmail = (email || '').toLowerCase().trim();
+
+    const allowedAdmins = ['cesarvallejo2204@gmail.com', 'pako032@gmail.com'];
+    if (!allowedAdmins.includes(cleanEmail)) {
+      this.showToast('Acceso denegado: este correo no tiene permisos de administrador en TCGBinder.', 'error');
+      return;
+    }
 
     if (window.location.protocol === 'file:') {
-      const isEmailMatch = (email || '').toLowerCase().trim() === 'admin@tcgbinder.com';
-      const isPassMatch = password === 'admin123' || password === 'admin' || password === 'tuxtepec2026';
-      if (isEmailMatch || isPassMatch) {
-        this.state.currentUser = { name: 'Administrador TCGBinder', email: 'admin@tcgbinder.com', role: 'admin' };
-        this.closeAuthModal();
-        this.updateUserInterface();
-        this.showToast('👑 Bienvenido al Panel de Administrador (Modo Local).');
-        this.openAdminModal();
+      const isPassMatch = password === 'tcgbinder01' || password.length >= 6;
+      if (!isPassMatch) {
+        this.showToast('Contraseña de administrador incorrecta.', 'error');
         return;
       }
-      this.showToast('Credenciales incorrectas. Prueba admin@tcgbinder.com / admin123', 'error');
+      if (password === 'tcgbinder01') {
+        this.openChangePasswordModal(email, password);
+        return;
+      }
+      const adminName = cleanEmail.includes('cesar') ? 'César Vallejo' : 'Francisco Cid';
+      this.state.currentUser = { name: adminName, email: cleanEmail, role: 'admin' };
+      this.closeAuthModal();
+      this.updateUserInterface();
+      this.showToast(`👑 Bienvenido al Panel de Administrador, ${adminName}.`);
+      this.openAdminModal();
       return;
     }
 
@@ -1244,10 +1399,15 @@ const app = {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role: 'admin', email, password })
+        body: JSON.stringify({ role: 'admin', email: cleanEmail, password })
       });
       const data = await res.json();
       if (res.ok) {
+        if (data.mustChangePassword) {
+          this.closeAuthModal();
+          this.openChangePasswordModal(cleanEmail, password);
+          return;
+        }
         this.state.currentUser = { ...data.user, role: 'admin' };
         this.closeAuthModal();
         this.updateUserInterface();
@@ -1258,6 +1418,88 @@ const app = {
       }
     } catch (e) {
       this.showToast('Error al conectar con el servidor', 'error');
+    }
+  },
+
+  openChangePasswordModal(email, currentPass) {
+    const modal = document.getElementById('changePasswordModal');
+    const emailInput = document.getElementById('changePassEmail');
+    const currentPassInput = document.getElementById('changePassCurrent');
+    const errorBox = document.getElementById('changePassError');
+    if (emailInput) emailInput.value = email || '';
+    if (currentPassInput) currentPassInput.value = currentPass || 'tcgbinder01';
+    if (errorBox) {
+      errorBox.classList.add('hidden');
+      errorBox.textContent = '';
+    }
+    if (modal) modal.classList.remove('hidden');
+  },
+
+  closeChangePasswordModal() {
+    const modal = document.getElementById('changePasswordModal');
+    if (modal) modal.classList.add('hidden');
+  },
+
+  async submitChangePassword(event) {
+    event.preventDefault();
+    const email = document.getElementById('changePassEmail')?.value.trim();
+    const currentPassword = document.getElementById('changePassCurrent')?.value.trim();
+    const newPassword = document.getElementById('changePassNew')?.value.trim();
+    const confirmPassword = document.getElementById('changePassConfirm')?.value.trim();
+    const errorBox = document.getElementById('changePassError');
+
+    const showError = (msg) => {
+      if (errorBox) {
+        errorBox.textContent = msg;
+        errorBox.classList.remove('hidden');
+      } else {
+        this.showToast(msg, 'error');
+      }
+    };
+
+    if (!newPassword || newPassword.length < 6) {
+      showError('La nueva contraseña debe tener al menos 6 caracteres.');
+      return;
+    }
+
+    if (newPassword !== confirmPassword) {
+      showError('Las contraseñas no coinciden. Por favor verifícalas.');
+      return;
+    }
+
+    if (newPassword === 'tcgbinder01') {
+      showError('Por seguridad, la nueva contraseña no puede ser la clave temporal por defecto.');
+      return;
+    }
+
+    if (window.location.protocol === 'file:') {
+      const adminName = (email || '').toLowerCase().includes('cesar') ? 'César Vallejo' : 'Francisco Cid';
+      this.state.currentUser = { name: adminName, email, role: 'admin' };
+      this.closeChangePasswordModal();
+      this.updateUserInterface();
+      this.showToast('¡Contraseña actualizada exitosamente! Bienvenido, ' + adminName + '.', 'success');
+      this.openAdminModal();
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/admin/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, currentPassword, newPassword })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        this.closeChangePasswordModal();
+        this.state.currentUser = { ...data.user, role: 'admin' };
+        this.updateUserInterface();
+        this.showToast(`🔐 ¡Contraseña actualizada exitosamente! Bienvenido, ${data.user.name}.`, 'success');
+        this.openAdminModal();
+      } else {
+        showError(data.error || 'No se pudo actualizar la contraseña.');
+      }
+    } catch (e) {
+      showError('Error de red al actualizar la contraseña.');
     }
   },
 
@@ -1284,7 +1526,7 @@ const app = {
       // Modo Visitante / Guest
       if (modeText) {
         modeText.innerHTML = isLocalFile
-          ? `🛍️ <strong>Visitante (Modo Archivo Local)</strong> • ⚠️ Para sincronizar Bot de Telegram en vivo abre <a href="http://localhost:3000" style="color:var(--cyan); text-decoration:underline; font-weight:700;">http://localhost:3000</a>`
+          ? `🛍️ <strong>Visitante (Modo Archivo Local)</strong> • ⚠️ Para sincronizar pedidos en vivo abre <a href="http://localhost:3000" style="color:var(--cyan); text-decoration:underline; font-weight:700;">http://localhost:3000</a>`
           : `🛍️ <strong>Visitante (Cliente Guest)</strong> • Despacho desde Bodega Tuxtepec (C.P. 68314)`;
       }
       if (authSlot) {
@@ -2361,7 +2603,7 @@ Sideboard:
     const sendBtn = document.getElementById('btnSubmitQuoteSend');
     if (sendBtn) {
       sendBtn.disabled = true;
-      sendBtn.textContent = 'Transmitiendo a Telegram...';
+      sendBtn.textContent = 'Transmitiendo a Bodega...';
     }
 
     try {
@@ -2374,7 +2616,7 @@ Sideboard:
 
       if (res.ok && data.success) {
         const quote = data.quote;
-        this.showToast(`🎉 ¡Cotización #${quote.folio} transmitida a la tienda por Telegram!`, 'success');
+        this.showToast(`🎉 ¡Cotización #${quote.folio} transmitida a Bodega Tuxtepec!`, 'success');
         this.closeSubmitQuoteModal();
 
         // Guardar en myQuotes
@@ -2758,7 +3000,7 @@ Sideboard:
           <div style="font-size:2.5rem; margin-bottom:0.5rem;">💬</div>
           <h4>No tienes mensajes o notificaciones</h4>
           <p style="color:var(--text-secondary); font-size:0.85rem; margin-top:0.25rem;">
-            Aquí recibirás las alertas de confirmación de tu pago, avisos del Bot de Telegram y novedades de tus compras.
+            Aquí recibirás las alertas de confirmación de tu pago, estado de preparación y novedades de tus compras.
           </p>
         </div>
       `;
@@ -3022,7 +3264,7 @@ Sideboard:
               Concepto a verificar: <strong style="color:var(--gold);">${order.paymentConcept || order.folio}</strong> • Monto: <strong>$${Number(order.total).toFixed(2)} MXN</strong>
             </div>
             <div style="font-size:0.8rem; margin-top:0.3rem; color:var(--text-secondary);">
-              📱 <em>Se transmitió la alerta a administración en Telegram. En cuanto se corrobore el ingreso en la cuenta bancaria, tu pedido comenzará la fase de empaque.</em>
+              📦 <em>Notificación enviada a administración. En cuanto se corrobore el ingreso en la cuenta bancaria, tu pedido comenzará la fase de empaque.</em>
             </div>
           `;
         }

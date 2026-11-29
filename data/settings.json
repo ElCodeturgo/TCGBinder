@@ -15,10 +15,19 @@
     "clabe": "722969010726259463",
     "debitCard": "4152 3138 1234 5678"
   },
-  "adminUser": {
-    "email": "admin@tcgbinder.com",
-    "password": "admin123",
-    "name": "Administrador TCGBinder"
-  },
-  "googleSheetWebhookUrl": "https://script.google.com/macros/s/AKfycbyuadS2NYYtsPOVDS93BzL8VbcwPRskyuGNLiI_8VFAtfmSUXQMrCIV6CHmPkKXjqcT/exec"
+  "adminUsers": [
+    {
+      "email": "cesarvallejo2204@gmail.com",
+      "password": "tcgbinder01",
+      "name": "César Vallejo",
+      "mustChangePassword": true
+    },
+    {
+      "email": "pako032@gmail.com",
+      "password": "tcgbinder01",
+      "name": "Francisco Cid",
+      "mustChangePassword": true
+    }
+  ],
+  "googleSheetWebhookUrl": ""
 }
