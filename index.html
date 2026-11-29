@@ -1,0 +1,1268 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TCGBinder — Marketplace Especializado en Riftbound & TCGs</title>
+  <meta name="description" content="TCGBinder: Tu tienda especializada en cartas sueltas y coleccionismo de Riftbound TCG, Yu-Gi-Oh!, Magic, Pokémon y Choque de Héroes. Despacho desde Tuxtepec, Oaxaca C.P. 68314." />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Cinzel:wght@700;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/png" href="logo.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- Top Announcement Bar -->
+  <header class="top-announcement">
+    <div class="container top-bar-flex">
+      <div class="top-bar-left">
+        <span class="status-indicator-dot"></span>
+        <span id="topBarModeText">🛍️ <strong>Visitante (Cliente Guest)</strong> • Despacho desde Bodega Central Tuxtepec, Oaxaca (C.P. 68314)</span>
+      </div>
+      <div class="top-bar-right" id="topBarAuthSlot">
+        <!-- Rellenado dinámicamente: botón login o menú de usuario -->
+        <button type="button" class="btn-top-auth" onclick="app.openAuthModal()">
+          <span>👤 Iniciar Sesión (Cliente / Admin)</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Navigation Header -->
+  <nav class="main-nav">
+    <div class="container nav-content">
+      <div class="brand-wrap" onclick="app.switchView('catalog')">
+        <img src="logo.png" alt="TCGBinder Logo" class="brand-logo-img" />
+        <div class="brand-text-col">
+          <h1 class="brand-name">TCG<span>Binder</span></h1>
+          <span class="brand-tagline">Riftbound Specialists & TCG Vault • C.P. 68314</span>
+        </div>
+      </div>
+
+      <!-- Navigation Links / Views -->
+      <div class="nav-links">
+        <button type="button" class="nav-link active" id="navBtnCatalog" onclick="app.switchView('catalog')">
+          🃏 Catálogo de Cartas
+        </button>
+        <button type="button" class="nav-link nav-link-deck" id="navBtnDeckQuoter" onclick="app.openDeckQuoterModal()" title="Pega tu baraja de Rift Atlas y cotiza existencias">
+          📋 Cotizador de Baraja
+        </button>
+        <button type="button" class="nav-link" id="navBtnAuctions" onclick="app.switchView('auctions')">
+          🔥 Subastas en Vivo <span class="nav-badge-pill" id="navAuctionCount">1</span>
+        </button>
+        <button type="button" class="nav-link admin-only hidden" id="navBtnAdmin" onclick="app.openAdminModal()">
+          👑 Panel Admin & Telegram
+        </button>
+      </div>
+
+      <!-- Right Action Tools -->
+      <div class="nav-actions">
+        <!-- Menú Desplegable Mi Cuenta / Mi Perfil -->
+        <div class="user-menu-wrap" id="userMenuWrap">
+          <button type="button" class="btn-user-menu" id="btnUserMenu" onclick="app.toggleUserMenu()" title="Mi Perfil: Pedidos, Mensajes, Cotizaciones e Historial">
+            <span class="user-avatar-icon">👤</span>
+            <span class="user-menu-name" id="userMenuDisplayName">Mi Cuenta</span>
+            <span class="user-menu-badge hidden" id="userMenuNotifBadge">0</span>
+            <span class="user-menu-caret">▾</span>
+          </button>
+          <div class="user-dropdown-menu hidden" id="userDropdownMenu">
+            <div class="user-dropdown-header">
+              <strong id="dropdownUserTitle">Visitante (Cliente Guest)</strong>
+              <small id="dropdownUserSubtitle">Gestiona tus compras y pedidos</small>
+            </div>
+            <a href="javascript:void(0)" class="dropdown-item" onclick="app.openUserProfile('orders')">
+              <span class="dropdown-item-icon">📦</span>
+              <span>Mis Pedidos</span>
+              <span class="dropdown-item-pill" id="badgeDropdownOrders">0</span>
+            </a>
+            <a href="javascript:void(0)" class="dropdown-item" onclick="app.openUserProfile('messages')">
+              <span class="dropdown-item-icon">💬</span>
+              <span>Mensajes</span>
+              <span class="dropdown-item-pill" id="badgeDropdownMessages">0</span>
+            </a>
+            <a href="javascript:void(0)" class="dropdown-item" onclick="app.openUserProfile('quotes')">
+              <span class="dropdown-item-icon">📑</span>
+              <span>Cotizaciones de Baraja</span>
+            </a>
+            <a href="javascript:void(0)" class="dropdown-item" onclick="app.openUserProfile('history')">
+              <span class="dropdown-item-icon">📜</span>
+              <span>Historial de Compras</span>
+            </a>
+            <div class="dropdown-divider"></div>
+            <a href="javascript:void(0)" class="dropdown-item text-cyan" id="dropdownAuthAction" onclick="app.handleDropdownAuth()">
+              <span class="dropdown-item-icon">🔐</span>
+              <span id="dropdownAuthText">Iniciar Sesión (Cliente / Admin)</span>
+            </a>
+          </div>
+        </div>
+
+        <button type="button" class="btn-cart-trigger" onclick="app.toggleCart(true)">
+          <span class="cart-icon">🛒</span>
+          <span class="cart-label">Mi Binder</span>
+          <span class="cart-badge-count" id="cartBadgeCount">0</span>
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Hero Section & Spotlight Banner Lado a Lado -->
+  <section class="hero-section">
+    <div class="container hero-grid-combo">
+      <!-- Columna Izquierda: Mensaje de Bienvenida Oficial -->
+      <div class="hero-text-col">
+        <div class="hero-badge">
+          <span>📦 Bodega Oficial Tuxtepec, Oaxaca (C.P. 68314)</span>
+        </div>
+        <h2 class="hero-title">
+          Tu Bóveda Definitiva de <span class="highlight-cyan">Riftbound TCG</span> en México
+        </h2>
+        <p class="hero-desc">
+          Encuentra más de 1,900 cartas sueltas oficiales de <strong>Origins, Spiritforged, Unleashed, Vendetta y Radiance</strong>. Cotiza envíos oficiales con <strong>Mexpost y Estafeta</strong> desde nuestro centro de distribución C.P. 68314, o recoge en tienda física.
+        </p>
+        <div class="hero-features-row">
+          <div class="feature-item">
+            <span class="feat-icon">🏬</span>
+            <div>
+              <strong>Entrega en Tienda</strong>
+              <small>Pago en efectivo sin comisión</small>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="feat-icon">🏦</span>
+            <div>
+              <strong>Transferencia SPEI</strong>
+              <small>Rastreo y confirmación</small>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="feat-icon">🤖</span>
+            <div>
+              <strong>Bot de Telegram</strong>
+              <small>Notificación en tiempo real</small>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Columna Derecha: Banner Rotativo de Mejores Cartas (Top Valiosas) -->
+      <div class="hero-spotlight-col" id="spotlightBannerSection">
+        <div class="spotlight-card">
+          <div class="spotlight-header-bar">
+            <div class="spotlight-badge-title">
+              <span class="spotlight-pulse-dot"></span>
+              <span class="spotlight-title-text">💎 JOYAS DESTACADAS EN BODEGA</span>
+              <span class="spotlight-sub-text">Top 5 más valiosas • Cada 10s</span>
+            </div>
+            <div class="spotlight-nav-controls">
+              <button type="button" class="btn-spotlight-arrow" onclick="app.prevSpotlight()" title="Carta anterior">❮</button>
+              <div class="spotlight-dots-wrap" id="spotlightDots"></div>
+              <button type="button" class="btn-spotlight-arrow" onclick="app.nextSpotlight()" title="Siguiente carta">❯</button>
+            </div>
+          </div>
+
+          <div class="spotlight-progress-track">
+            <div class="spotlight-progress-bar" id="spotlightProgressBar"></div>
+          </div>
+
+          <div class="spotlight-body" id="spotlightBody" onmouseenter="app.pauseSpotlight()" onmouseleave="app.resumeSpotlight()">
+            <!-- Rellenado dinámicamente con la carta actual del top 5 -->
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TCG Category Selector (Organizado en bloque limpio sin barra de desplazamiento) -->
+  <section class="category-tabs-section">
+    <div class="container">
+      <div class="tcg-catalog-bar">
+        <div class="tcg-active-pill" onclick="app.selectTCG('riftbound')">
+          <span class="tcg-pill-glow"></span>
+          <span class="tcg-pill-icon">⚔️</span>
+          <div class="tcg-pill-text">
+            <strong>Riftbound TCG</strong>
+            <small>Catálogo Activo • 1,600+ Cartas en Bodega Tuxtepec</small>
+          </div>
+          <span class="tcg-status-badge active-status">Explorando Ahora</span>
+        </div>
+
+        <div class="tcg-upcoming-shelf">
+          <span class="upcoming-label">Próximos TCGs en Expansión:</span>
+          <div class="upcoming-chips-wrap">
+            <button type="button" class="upcoming-chip" onclick="app.showUpcomingNotice('Magic: The Gathering')">
+              <span class="chip-icon">🔮</span> <strong>Magic: The Gathering</strong> <span class="chip-tag">Pronto</span>
+            </button>
+            <button type="button" class="upcoming-chip" onclick="app.showUpcomingNotice('Yu-Gi-Oh!')">
+              <span class="chip-icon">⚡</span> <strong>Yu-Gi-Oh!</strong> <span class="chip-tag">Pronto</span>
+            </button>
+            <button type="button" class="upcoming-chip" onclick="app.showUpcomingNotice('Pokémon TCG')">
+              <span class="chip-icon">🔴</span> <strong>Pokémon TCG</strong> <span class="chip-tag">Pronto</span>
+            </button>
+            <button type="button" class="upcoming-chip" onclick="app.showUpcomingNotice('Choque de Héroes')">
+              <span class="chip-icon">🛡️</span> <strong>Choque de Héroes</strong> <span class="chip-tag">Pronto</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+
+  <!-- ========================================================
+       VISTA 1: CATÁLOGO DE CARTAS SUELTAS
+       ======================================================== -->
+  <main class="container view-section active" id="viewCatalog">
+    <!-- Filter Bar Interactivo con Expansiones y Colores -->
+    <div class="filter-panel">
+      <!-- Fila 1: Búsqueda por texto y Acabado -->
+      <div class="filter-row-top">
+        <div class="search-input-wrap">
+          <span class="search-icon">🔍</span>
+          <input type="text" id="searchInput" placeholder="Buscar por nombre, código o tipo (ej. Trifarian, Demolitionist, Brawl)..." oninput="app.handleFilterChange()" />
+        </div>
+        <div class="filter-group-finish">
+          <label for="filterFinish">Acabado & Arte:</label>
+          <select id="filterFinish" onchange="app.handleFilterChange()">
+            <option value="ALL">✨ Todos los Acabados</option>
+            <option value="Normal">Normal (Non-Foil)</option>
+            <option value="Foil">Holo Foil ✨</option>
+            <option value="AltArt">🎨 Solo Arte Alternativo / Variantes</option>
+          </select>
+        </div>
+        <div class="filter-stock-toggle-box">
+          <div class="stock-live-badge" title="Mostrando exclusivamente cartas con existencia inmediata en bodega Tuxtepec">
+            <span class="stock-live-dot"></span>
+            <span class="toggle-icon">📦</span>
+            <span id="stockToggleText">En Bodega Tuxtepec</span>
+            <span class="stock-live-counter" id="stockCounterBadge">105 en existencia</span>
+          </div>
+        </div>
+        <div class="filter-deck-btn-box">
+          <button type="button" class="btn-deck-quoter-trigger" onclick="app.openDeckQuoterModal()" title="Pega tu baraja de Rift Atlas y cotiza existencias y precios al instante">
+            <span class="btn-icon">📋</span>
+            <span>Cotizar Baraja</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Fila 2: Filtro Visual por Expansión (Sets) -->
+      <div class="filter-category-row">
+        <span class="filter-row-label">📁 Expansión / Set:</span>
+        <div class="expansion-chips-bar" id="expansionChipsBar">
+          <button type="button" class="chip-filter active" data-set="ALL" onclick="app.setExpansionFilter('ALL')">
+            🌐 Todas las Expansiones
+          </button>
+          <button type="button" class="chip-filter" data-set="RAD" onclick="app.setExpansionFilter('RAD')">
+            Radiance (RAD)
+          </button>
+          <button type="button" class="chip-filter" data-set="OGN" onclick="app.setExpansionFilter('OGN')">
+            Origins (OGN)
+          </button>
+          <button type="button" class="chip-filter" data-set="SFD" onclick="app.setExpansionFilter('SFD')">
+            Spiritforged (SFD)
+          </button>
+          <button type="button" class="chip-filter" data-set="UNL" onclick="app.setExpansionFilter('UNL')">
+            Unleashed (UNL)
+          </button>
+          <button type="button" class="chip-filter" data-set="VEN" onclick="app.setExpansionFilter('VEN')">
+            Vendetta (VEN)
+          </button>
+        </div>
+      </div>
+
+      <!-- Fila 3: Filtro Visual por Colores / Dominio -->
+      <div class="filter-category-row">
+        <span class="filter-row-label">🎨 Colores / Dominio:</span>
+        <div class="color-chips-bar" id="colorChipsBar">
+          <button type="button" class="color-chip active" data-domain="ALL" onclick="app.setColorFilter('ALL')">
+            <span class="color-dot dot-rainbow"></span> Todos
+          </button>
+          <button type="button" class="color-chip color-fury" data-domain="Fury" onclick="app.setColorFilter('Fury')">
+            <span class="color-dot dot-fury"></span> Rojo (Fury)
+          </button>
+          <button type="button" class="color-chip color-calm" data-domain="Calm" onclick="app.setColorFilter('Calm')">
+            <span class="color-dot dot-calm"></span> Azul (Calm)
+          </button>
+          <button type="button" class="color-chip color-mind" data-domain="Mind" onclick="app.setColorFilter('Mind')">
+            <span class="color-dot dot-mind"></span> Cian (Mind)
+          </button>
+          <button type="button" class="color-chip color-body" data-domain="Body" onclick="app.setColorFilter('Body')">
+            <span class="color-dot dot-body"></span> Verde (Body)
+          </button>
+          <button type="button" class="color-chip color-chaos" data-domain="Chaos" onclick="app.setColorFilter('Chaos')">
+            <span class="color-dot dot-chaos"></span> Morado (Chaos)
+          </button>
+          <button type="button" class="color-chip color-order" data-domain="Order" onclick="app.setColorFilter('Order')">
+            <span class="color-dot dot-order"></span> Dorado (Order)
+          </button>
+          <button type="button" class="color-chip color-multi" data-domain="Multicolor" onclick="app.setColorFilter('Multicolor')">
+            <span class="color-dot dot-multi"></span> Multicolor
+          </button>
+          <button type="button" class="color-chip color-neutral" data-domain="Neutral" onclick="app.setColorFilter('Neutral')">
+            <span class="color-dot dot-neutral"></span> Incoloro (Neutral)
+          </button>
+        </div>
+      </div>
+
+      <div class="filter-results-bar">
+        <span>Mostrando <strong id="resultsCount">0</strong> cartas disponibles</span>
+      </div>
+    </div>
+
+    <!-- Singles Grid -->
+    <div class="cards-grid" id="singlesGrid">
+      <!-- Rellenado dinámicamente con las cartas -->
+      <div class="loading-state">
+        <div class="spinner"></div>
+        <p>Cargando inventario oficial de TCGBinder...</p>
+      </div>
+    </div>
+
+    <!-- Pagination -->
+    <div class="pagination-bar" id="paginationBar">
+      <button type="button" class="btn-page" id="btnPrevPage" onclick="app.prevPage()">◀ Anterior</button>
+      <span class="page-indicator" id="pageIndicator">Página 1 de 1</span>
+      <button type="button" class="btn-page" id="btnNextPage" onclick="app.nextPage()">Siguiente ▶</button>
+    </div>
+  </main>
+
+  <!-- ========================================================
+       VISTA 2: SUBASTAS EN VIVO (TCG AUCTIONS)
+       ======================================================== -->
+  <section class="container view-section hidden" id="viewAuctions">
+    <div class="auctions-hero-bar">
+      <div>
+        <h2 class="section-title">🔥 Subastas Activas de Cartas Especiales</h2>
+        <p class="section-subtitle">
+          Cartas exclusivas y Foils retiradas de la venta suelta directa. ¡Puja en tiempo real y llévatela al mejor postor!
+        </p>
+      </div>
+      <button type="button" class="btn-secondary admin-only hidden" onclick="app.openAdminModal('auction')">
+        + Crear Nueva Subasta
+      </button>
+    </div>
+
+    <div class="auctions-grid" id="auctionsGrid">
+      <!-- Rellenado dinámicamente -->
+    </div>
+  </section>
+
+  <!-- ========================================================
+       DRAWER DEL CARRITO DE COMPRAS
+       ======================================================== -->
+  <aside class="cart-drawer-backdrop hidden" id="cartDrawerBackdrop" onclick="app.toggleCart(false)">
+    <div class="cart-drawer" onclick="event.stopPropagation()">
+      <div class="cart-drawer-header">
+        <div>
+          <h3>🛒 Tu Carrito de Compras</h3>
+          <span class="cart-origin-tag">📍 Despacho desde Bodega Tuxtepec C.P. 68314</span>
+        </div>
+        <button type="button" class="btn-close-drawer" onclick="app.toggleCart(false)">✕</button>
+      </div>
+
+      <div class="cart-drawer-body">
+        <!-- Lista de Cartas -->
+        <div class="cart-items-list" id="cartItemsList">
+          <!-- Rellenado dinámicamente -->
+        </div>
+
+        <!-- Método de Entrega y Cotizador -->
+        <div class="delivery-options-box">
+          <h4 class="box-title">1. Selecciona Método de Entrega</h4>
+
+          <div class="delivery-radio-group">
+            <label class="delivery-radio-card" id="lblDeliveryPickup">
+              <input type="radio" name="deliveryMethod" value="pickup" checked onchange="app.handleDeliveryMethodChange()" />
+              <div class="radio-card-body">
+                <span class="delivery-title">🏬 Entrega en Tienda Física</span>
+                <span class="delivery-subtitle">Bodega Central en Tuxtepec, Oaxaca C.P. 68314</span>
+                <span class="delivery-free-badge">Envío Gratis ($0 MXN)</span>
+              </div>
+            </label>
+
+            <label class="delivery-radio-card" id="lblDeliveryShipping">
+              <input type="radio" name="deliveryMethod" value="shipping" onchange="app.handleDeliveryMethodChange()" />
+              <div class="radio-card-body">
+                <span class="delivery-title">🚚 Envío a Domicilio</span>
+                <span class="delivery-subtitle">Cotización oficial con Mexpost o Estafeta</span>
+                <span class="delivery-price-badge">Desde $75.00 MXN</span>
+              </div>
+            </label>
+          </div>
+
+          <!-- Bloque de Cotización de Envío (Visible solo si se elige 'shipping') -->
+          <div class="shipping-quote-panel hidden" id="shippingQuotePanel">
+            <label for="inputDestinationCP">Ingresa tu Código Postal de Destino (5 dígitos):</label>
+            <div class="cp-input-row">
+              <input type="text" id="inputDestinationCP" maxlength="5" placeholder="ej. 06600, 68000, 44100..." oninput="app.handleCPInput(this.value)" />
+              <button type="button" class="btn-secondary-sm" onclick="app.calculateShippingQuote()">Cotizar Paquetería</button>
+            </div>
+            <div id="shippingQuotesList" class="shipping-quotes-container">
+              <!-- Rellenado con las opciones Mexpost / Estafeta -->
+            </div>
+          </div>
+        </div>
+
+        <!-- Forma de Pago -->
+        <div class="payment-info-box">
+          <h4 class="box-title">2. Forma de Pago</h4>
+          <div class="payment-options-grid">
+            <label class="payment-method-card active" id="lblPayTransfer" onclick="app.selectPaymentMethod('transfer')">
+              <input type="radio" name="paymentMethodRadio" id="radioPayTransfer" value="transfer" checked />
+              <div class="payment-card-content">
+                <span class="pay-icon">🏦</span>
+                <div>
+                  <strong>Transferencia / Depósito (SPEI)</strong>
+                  <small>BBVA México • Verificación Banxico CEP</small>
+                </div>
+              </div>
+            </label>
+            <label class="payment-method-card" id="lblPayCash" onclick="app.selectPaymentMethod('cash')">
+              <input type="radio" name="paymentMethodRadio" id="radioPayCash" value="cash" />
+              <div class="payment-card-content">
+                <span class="pay-icon">💵</span>
+                <div>
+                  <strong>Efectivo contra Entrega</strong>
+                  <small>Solo entrega personal en tienda física Tuxtepec</small>
+                </div>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <!-- Datos del Comprador y Estado de Autenticación -->
+        <div class="customer-info-box" id="customerInfoBox">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+            <h4 class="box-title" style="margin-bottom:0;">3. Datos del Comprador</h4>
+            <div id="checkoutAuthStatusBadge">
+              <!-- Rellenado dinámicamente con badge de login -->
+            </div>
+          </div>
+
+          <!-- Banner para usuarios Guest pidiendo Iniciar Sesión con Google -->
+          <div class="checkout-login-prompt" id="checkoutLoginPrompt">
+            <div class="prompt-text">
+              <span>🔒 <strong>Inicia sesión para continuar</strong></span>
+              <p>Para apartar tus cartas y proteger tu compra, es necesario identificarte con tu cuenta de Google.</p>
+            </div>
+            <button type="button" class="btn-google-auth-sm" onclick="app.openAuthModal()">
+              <svg width="16" height="16" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/></svg>
+              <span>Acceder con Google</span>
+            </button>
+          </div>
+
+          <div class="form-grid" id="checkoutFieldsGrid">
+            <div class="form-group">
+              <label for="custName">Nombre Completo *:</label>
+              <input type="text" id="custName" placeholder="Tu nombre" required />
+            </div>
+            <div class="form-group">
+              <label for="custPhone">Teléfono / WhatsApp *:</label>
+              <input type="tel" id="custPhone" placeholder="ej. 229 123 4567" required />
+            </div>
+            <div class="form-group full-width">
+              <label for="custEmail">Correo Electrónico *:</label>
+              <input type="email" id="custEmail" placeholder="tu@correo.com" required />
+            </div>
+            <div class="form-group full-width hidden" id="groupCustAddress">
+              <label for="custAddress">Dirección Completa de Envío (Calle, Número, Colonia, Ciudad, Estado):</label>
+              <textarea id="custAddress" rows="2" placeholder="ej. Av. Independencia #450, Col. Centro, Tuxtepec, Oaxaca"></textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Footer con Totales y Botón Realizar Pago -->
+      <div class="cart-drawer-footer">
+        <div class="cart-summary-line">
+          <span>Subtotal Cartas:</span>
+          <strong id="cartSubtotal">$0.00 MXN</strong>
+        </div>
+        <div class="cart-summary-line">
+          <span>Costo de Envío:</span>
+          <span id="cartShippingCost">$0.00 MXN</span>
+        </div>
+        <div class="cart-summary-total">
+          <span>Total a Pagar:</span>
+          <strong id="cartTotal">$0.00 MXN</strong>
+        </div>
+
+        <button type="button" class="btn-checkout-primary" id="btnSubmitOrder" onclick="app.submitOrder()">
+          <span>💳 Realizar Pago</span>
+        </button>
+        <span class="checkout-hint" id="checkoutHintText">
+          Al presionar "Realizar Pago", tus cartas se descuentan en tiempo real del inventario para apartarlas y se mostrarán los datos bancarios para transferir.
+        </span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ========================================================
+       MODAL DE ZOOM / DETALLE DE CARTA (ALTA RESOLUCIÓN)
+       ======================================================== -->
+  <div class="modal-backdrop hidden" id="cardZoomModal" onclick="app.closeCardModal()">
+    <div class="modal-dialog modal-card-zoom" onclick="event.stopPropagation()">
+      <button type="button" class="btn-close-zoom" onclick="app.closeCardModal()" title="Cerrar (ESC)">✕</button>
+      
+      <div class="card-zoom-content">
+        <!-- Columna Izquierda: Escaneo en Alta Resolución -->
+        <div class="card-zoom-art-col">
+          <div class="card-zoom-frame" id="zoomCardArtWrapper">
+            <img id="zoomCardImage" src="" alt="Carta TCG" class="zoom-card-img" />
+            <div id="zoomCardFoil" class="holo-sheen hidden"></div>
+          </div>
+          <span class="zoom-art-caption">🔍 Escaneo Oficial TCGplayer en Alta Resolución</span>
+        </div>
+
+        <!-- Columna Derecha: Ficha Técnica Completa y Compra -->
+        <div class="card-zoom-info-col">
+          <div class="zoom-header-tags">
+            <span class="badge-domain" id="zoomCardDomain">Order</span>
+            <span class="badge-rarity" id="zoomCardRarity">Rare • Unit</span>
+            <span class="pill-finish" id="zoomCardFinish">Normal</span>
+            <span class="badge-variant hidden" id="zoomCardVariant">🎨 Arte Alternativo</span>
+          </div>
+
+          <h2 class="zoom-card-title" id="zoomCardName">Trifarian Captain</h2>
+          <div class="zoom-card-code" id="zoomCardCode">RAD-129/167 • Radiance</div>
+
+          <div class="zoom-specs-grid">
+            <div class="zoom-spec-item">
+              <span class="spec-label">Juego:</span>
+              <strong class="spec-value" id="zoomCardTCG">Riftbound TCG</strong>
+            </div>
+            <div class="zoom-spec-item">
+              <span class="spec-label">Expansión:</span>
+              <strong class="spec-value" id="zoomCardExpansion">Radiance (RAD)</strong>
+            </div>
+            <div class="zoom-spec-item">
+              <span class="spec-label">Color / Dominio:</span>
+              <strong class="spec-value" id="zoomCardColor">Order (Dorado)</strong>
+            </div>
+            <div class="zoom-spec-item">
+              <span class="spec-label">Condición:</span>
+              <strong class="spec-value" id="zoomCardCondition">Near Mint (NM)</strong>
+            </div>
+            <div class="zoom-spec-item">
+              <span class="spec-label">Existencia:</span>
+              <strong class="spec-value text-emerald" id="zoomCardStock">📦 4 en bodega</strong>
+            </div>
+            <div class="zoom-spec-item">
+              <span class="spec-label">Despacho:</span>
+              <strong class="spec-value">Tuxtepec C.P. 68314</strong>
+            </div>
+          </div>
+
+          <div class="zoom-pricing-box">
+            <div class="zoom-price-row">
+              <span class="zoom-price-label">Precio Unitario:</span>
+              <div class="zoom-price-amount" id="zoomCardPrice">$13.53 <small>MXN</small></div>
+            </div>
+            <div class="zoom-actions-row">
+              <div class="zoom-qty-picker">
+                <button type="button" class="btn-qty-step" onclick="app.stepZoomQty(-1)">−</button>
+                <input type="number" id="zoomCardQty" value="1" min="1" max="10" readonly />
+                <button type="button" class="btn-qty-step" onclick="app.stepZoomQty(1)">+</button>
+              </div>
+              <button type="button" class="btn-add-cart-large" id="btnZoomAddToCart" onclick="app.addZoomCardToCart()">
+                🛒 Agregar al Binder
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================
+       MODAL DE INICIO DE SESIÓN (CLIENTE / ADMIN)
+       ======================================================== -->
+  <div class="modal-backdrop hidden" id="authModal" onclick="app.closeAuthModal()">
+    <div class="modal-dialog auth-dialog" onclick="event.stopPropagation()">
+      <div class="modal-header">
+        <h3>Identificación de Usuario</h3>
+        <button type="button" class="btn-close-modal" onclick="app.closeAuthModal()">✕</button>
+      </div>
+
+      <div class="auth-role-tabs">
+        <button type="button" class="auth-role-tab active" id="tabRoleClient" onclick="app.switchAuthTab('cliente')">
+          👤 Soy Cliente / Comprador
+        </button>
+        <button type="button" class="auth-role-tab" id="tabRoleAdmin" onclick="app.switchAuthTab('admin')">
+          👑 Soy Administrador
+        </button>
+      </div>
+
+      <!-- Tab Content: Cliente (Google Auth) -->
+      <div class="auth-tab-content active" id="contentRoleClient">
+        <p class="auth-helper-text">
+          Accede rápidamente con tu cuenta de Google para guardar tus pedidos, rastrear tus cartas y cotizar envíos.
+        </p>
+
+        <!-- Botón Oficial de Google Auth simulado/listo para producción -->
+        <button type="button" class="btn-google-auth" onclick="app.loginWithGoogle()">
+          <svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/></svg>
+          <span>Continuar con Google</span>
+        </button>
+
+        <div class="auth-divider"><span>O ingresa tu correo para pruebas</span></div>
+        <div class="form-group">
+          <input type="email" id="testClientEmail" placeholder="comprador@gmail.com" />
+        </div>
+        <button type="button" class="btn-secondary" style="width:100%; margin-top:0.5rem;" onclick="app.loginClientDirect()">
+          Ingresar como Cliente
+        </button>
+      </div>
+
+      <!-- Tab Content: Administrador -->
+      <div class="auth-tab-content hidden" id="contentRoleAdmin">
+        <p class="auth-helper-text">
+          Acceso exclusivo para el personal de TCGBinder Tuxtepec (gestión de stock, subastas y bot de Telegram).
+        </p>
+
+        <form id="adminLoginForm" onsubmit="app.submitAdminLogin(event)">
+          <div class="form-group">
+            <label for="adminEmail">Correo del Administrador:</label>
+            <input type="email" id="adminEmail" value="admin@tcgbinder.com" required />
+          </div>
+          <div class="form-group">
+            <label for="adminPass">Contraseña:</label>
+            <input type="password" id="adminPass" value="admin123" required />
+          </div>
+          <button type="submit" class="btn-primary" style="width:100%; margin-top:0.75rem;">
+            Entrar al Panel de Control
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================
+       MODAL: PANEL DE ADMINISTRADOR & TELEGRAM
+       ======================================================== -->
+  <div class="modal-backdrop hidden" id="adminModal" onclick="app.closeAdminModal()">
+    <div class="modal-dialog admin-dialog" onclick="event.stopPropagation()">
+      <div class="modal-header">
+        <div>
+          <h3>👑 Panel de Administración — TCGBinder</h3>
+          <span style="font-size:0.75rem; color:var(--text-secondary);">Bodega Tuxtepec C.P. 68314</span>
+        </div>
+        <button type="button" class="btn-close-modal" onclick="app.closeAdminModal()">✕</button>
+      </div>
+
+      <div class="admin-tabs">
+        <button type="button" class="admin-tab active" id="btnAdminTabAuctions" onclick="app.switchAdminSubtab('auctions')">
+          🔨 Crear Subasta
+        </button>
+        <button type="button" class="admin-tab" id="btnAdminTabTelegram" onclick="app.switchAdminSubtab('telegram')">
+          🤖 Bot de Telegram
+        </button>
+        <button type="button" class="admin-tab" id="btnAdminTabBank" onclick="app.switchAdminSubtab('bank')">
+          🏦 Datos Bancarios
+        </button>
+        <button type="button" class="admin-tab" id="btnAdminTabOrders" onclick="app.switchAdminSubtab('orders')">
+          📦 Pedidos Recibidos
+        </button>
+        <button type="button" class="admin-tab" id="btnAdminTabSpei" onclick="app.switchAdminSubtab('spei')">
+          🔍 Banxico CEP
+        </button>
+        <button type="button" class="admin-tab" id="btnAdminTabSync" style="color:var(--emerald); border-color:rgba(16,185,129,0.3);" onclick="app.syncGoogleSheetFromAdmin()">
+          🔄 Sincronizar Google Sheets
+        </button>
+      </div>
+
+      <div class="admin-modal-body">
+        <!-- Subtab 1: Crear Subasta (Saca carta de inventario) -->
+        <div class="admin-subtab-pane active" id="paneAdminAuctions">
+          <div class="admin-info-banner">
+            ⚠️ <strong>Regla del Negocio:</strong> Al asignar una carta para subasta, se descuenta 1 unidad de su existencia en el inventario y se marca con <code>inAuction = true</code> para que <strong>no pueda venderse suelta mientras esté en subasta</strong>.
+          </div>
+
+          <form id="createAuctionForm" onsubmit="app.submitCreateAuction(event)">
+            <div class="form-group">
+              <label for="aucSelectCard">Selecciona Carta del Inventario:</label>
+              <select id="aucSelectCard" required>
+                <!-- Opciones dinámicas de cartas -->
+              </select>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="aucStartBid">Puja Inicial ($ MXN):</label>
+                <input type="number" id="aucStartBid" min="5" step="5" value="50.00" required />
+              </div>
+              <div class="form-group">
+                <label for="aucMinInc">Incremento Mínimo ($ MXN):</label>
+                <input type="number" id="aucMinInc" min="1" step="1" value="10.00" required />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="aucDurationHours">Duración de la Subasta:</label>
+              <select id="aucDurationHours">
+                <option value="24">24 Horas (1 Día)</option>
+                <option value="48" selected>48 Horas (2 Días)</option>
+                <option value="72">72 Horas (3 Días)</option>
+                <option value="120">5 Días</option>
+              </select>
+            </div>
+            <button type="submit" class="btn-primary" style="width:100%; margin-top:0.5rem;">
+              🔨 Retirar de Inventario y Publicar en Subasta
+            </button>
+          </form>
+        </div>
+
+        <!-- Subtab 2: Configuración y Prueba de Bot de Telegram -->
+        <div class="admin-subtab-pane hidden" id="paneAdminTelegram">
+          <div class="admin-info-banner">
+            📲 El Bot de Telegram envía una ficha estructurada de cada pedido en tiempo real a tu grupo o canal privado de administradores.
+          </div>
+
+          <form id="telegramConfigForm" onsubmit="app.submitTelegramConfig(event)">
+            <div class="form-group">
+              <label for="tgBotToken">Bot Token de Telegram:</label>
+              <input type="text" id="tgBotToken" placeholder="ej. 123456789:ABCdefGhIJKlmNoPQRstuvWxyz" />
+              <small style="color:var(--text-secondary); display:block; margin-top:0.2rem;">Obtenido con @BotFather en Telegram.</small>
+            </div>
+            <div class="form-group">
+              <label for="tgChatId">Chat ID o Grupo ID de Administradores:</label>
+              <input type="text" id="tgChatId" placeholder="ej. -1001234567890 o 123456789" />
+              <small style="color:var(--text-secondary); display:block; margin-top:0.2rem;">El ID numérico del grupo donde se enviarán las alertas.</small>
+            </div>
+            <div class="btn-row-flex">
+              <button type="submit" class="btn-primary-sm">Guardar Configuración</button>
+              <button type="button" class="btn-secondary-sm" onclick="app.testTelegramBot()">🚀 Enviar Mensaje de Prueba al Grupo</button>
+            </div>
+          </form>
+
+          <div id="tgTestResult" class="tg-result-box hidden"></div>
+        </div>
+
+        <!-- Subtab 3: Pedidos Recibidos -->
+        <div class="admin-subtab-pane hidden" id="paneAdminOrders">
+          <div id="adminOrdersList">
+            <p style="color:var(--text-secondary); text-align:center;">Cargando pedidos...</p>
+          </div>
+        </div>
+
+        <!-- Subtab 4: Verificador Banxico CEP -->
+        <div class="admin-subtab-pane hidden" id="paneAdminSpei">
+          <div class="admin-info-banner">
+            🏛️ Consulta de Comprobante Electrónico de Pago (CEP) directamente con el sistema interbancario de Banxico.
+          </div>
+          <div class="form-group">
+            <label for="adminSpeiCode">Clave de Rastreo de la Transferencia:</label>
+            <input type="text" id="adminSpeiCode" placeholder="ej. 202611261234567890123456" />
+          </div>
+          <button type="button" class="btn-primary-sm" onclick="app.verifyAdminSPEI()">Consultar CEP Banxico</button>
+          <div id="adminSpeiResult" class="spei-result-box hidden"></div>
+        </div>
+
+        <!-- Subtab 5: Configuración de Datos Bancarios (SPEI / Depósitos) -->
+        <div class="admin-subtab-pane hidden" id="paneAdminBank">
+          <div class="admin-info-banner">
+            🏦 <strong>Cuentas para Depósitos y Transferencias SPEI:</strong> Estos son los datos oficiales que se muestran al cliente al dar clic en <strong>"Realizar Pago"</strong>. Puedes cambiarlos en cualquier momento.
+          </div>
+          <form id="adminBankForm" onsubmit="event.preventDefault(); app.saveAdminBankInfo();">
+            <div class="form-group" style="margin-top:0.75rem;">
+              <label for="adminBankName">Entidad Bancaria:</label>
+              <input type="text" id="adminBankName" required placeholder="Ej. BBVA México, Banorte, Nu, Mercado Pago" />
+            </div>
+            <div class="form-group" style="margin-top:0.75rem;">
+              <label for="adminBankBeneficiary">Beneficiario / Titular de la Cuenta:</label>
+              <input type="text" id="adminBankBeneficiary" required placeholder="Ej. TCGBinder Tuxtepec o Juan Pérez" />
+            </div>
+            <div class="form-row-2" style="margin-top:0.75rem;">
+              <div class="form-group">
+                <label for="adminBankClabe">CLABE Interbancaria (18 dígitos):</label>
+                <input type="text" id="adminBankClabe" required maxlength="18" placeholder="012180001234567890" />
+              </div>
+              <div class="form-group">
+                <label for="adminBankCard">Número de Tarjeta de Débito (16 dígitos):</label>
+                <input type="text" id="adminBankCard" maxlength="19" placeholder="4152 3138 1234 5678" />
+              </div>
+            </div>
+
+            <div style="border-top:1px solid var(--border-subtle); margin-top:1.25rem; padding-top:1rem;">
+              <h5 style="color:var(--cyan); margin-bottom:0.4rem; display:flex; align-items:center; gap:0.4rem;">
+                📊 Descuento Automático en Google Sheets (Apps Script Webhook)
+              </h5>
+              <p style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:0.6rem; line-height:1.4;">
+                Pega la URL de la Aplicación Web generada desde <em>Extensiones &gt; Apps Script</em> en tu Google Sheet para que cada venta descuente la celda de la carta en la nube automáticamente en vivo.
+              </p>
+              <div class="form-group">
+                <label for="adminGoogleSheetWebhook">URL de Google Apps Script Web App:</label>
+                <input type="url" id="adminGoogleSheetWebhook" placeholder="https://script.google.com/macros/s/.../exec" />
+              </div>
+            </div>
+
+            <button type="submit" class="btn-primary" style="width:100%; margin-top:1.25rem;" id="btnSaveBankInfo">
+              💾 Guardar Datos Bancarios e Integraciones
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Cotizador de Baraja (Rift Atlas / Export Deck) -->
+  <div class="modal-backdrop hidden" id="deckQuoterModal">
+    <div class="modal-dialog modal-dialog-deck">
+      <div class="modal-header">
+        <div class="modal-title-with-badge">
+          <h3>🃏 Cotizador de Baraja Completa</h3>
+          <span class="badge-deck-format">Rift Atlas Format</span>
+        </div>
+        <button type="button" class="btn-close-modal" onclick="app.closeDeckQuoterModal()">&times;</button>
+      </div>
+
+      <div class="modal-body-deck">
+        <p class="deck-modal-intro">
+          Pega directamente el texto de tu baraja exportada desde <strong>Rift Atlas</strong> u otro constructor. El sistema comparará la similitud de los nombres con nuestro inventario, mostrará miniatura, precios unitarios y subtotal por copias, marcando en <strong>verde las existencias disponibles</strong> y en <strong>rojo las agotadas</strong>.
+        </p>
+
+        <!-- Input Area -->
+        <div class="deck-input-card">
+          <div class="deck-input-toolbar">
+            <span class="deck-input-label">📝 Pega el texto de tu baraja (Cantidad + Nombre):</span>
+            <button type="button" class="btn-paste-sample" onclick="app.pasteDeckExample()">
+              📋 Cargar Baraja de Ejemplo (Azir / Rift Atlas)
+            </button>
+          </div>
+          <textarea id="decklistInput" class="deck-textarea" rows="7" placeholder="Pega aquí tu lista... Ejemplo:
+Legend:
+1 Azir, Emperor of the Sands
+
+Champion:
+1 Azir, Sovereign
+
+MainDeck:
+3 B.F. Sword
+2 Back Off
+..."></textarea>
+          <div class="deck-input-actions">
+            <button type="button" class="btn-deck-analyze" onclick="app.processDeckQuotation()">
+              ⚡ Analizar y Cotizar Baraja
+            </button>
+            <button type="button" class="btn-deck-clear" onclick="app.clearDeckInput()">
+              🗑️ Limpiar
+            </button>
+          </div>
+        </div>
+
+        <!-- Resultados de la Cotización -->
+        <div id="deckResultsContainer" class="deck-results-container hidden">
+          <!-- KPIs Resumen -->
+          <div class="deck-kpi-grid">
+            <div class="deck-kpi-card kpi-stock">
+              <span class="kpi-icon">✅</span>
+              <div>
+                <strong id="kpiInStockCards">0</strong>
+                <small>En Existencia en Bodega</small>
+              </div>
+            </div>
+            <div class="deck-kpi-card kpi-out">
+              <span class="kpi-icon">❌</span>
+              <div>
+                <strong id="kpiOutStockCards">0</strong>
+                <small>Agotadas / Sobre Pedido</small>
+              </div>
+            </div>
+            <div class="deck-kpi-card kpi-total">
+              <span class="kpi-icon">💰</span>
+              <div>
+                <strong id="kpiTicketTotal">$0.00 MXN</strong>
+                <small>Total Ticket (Solo Existencias)</small>
+              </div>
+            </div>
+          </div>
+
+          <!-- Nota de Política de Cobro -->
+          <div class="deck-policy-note">
+            <span>ℹ️ <strong>Criterio de Cobro en Ticket:</strong> Solo se contabilizan en el monto a pagar las cartas que actualmente tienen unidades reales disponibles en bodega Tuxtepec. Las cartas sin stock se muestran en rojo para cotización sobre encargo.</span>
+          </div>
+
+          <!-- Tabla / Lista de Cartas Cotizadas -->
+          <div class="deck-table-wrap">
+            <table class="deck-quote-table">
+              <thead>
+                <tr>
+                  <th style="width: 50px;">Art</th>
+                  <th>Carta Identificada</th>
+                  <th>Sección</th>
+                  <th>Copias Pedidas</th>
+                  <th>Stock Bodega</th>
+                  <th>Estado</th>
+                  <th>Precio Unit.</th>
+                  <th>Subtotal Ticket</th>
+                </tr>
+              </thead>
+              <tbody id="deckQuoteTbody">
+                <!-- Rellenado dinámicamente -->
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Acciones de Compra y Encargo -->
+          <div class="deck-quote-footer-actions">
+            <button type="button" class="btn-deck-add-cart" id="btnDeckAddCart" onclick="app.addQuotedCardsToCart()">
+              🛒 Agregar Disponibles al Carrito (<span id="deckAddCartCount">0</span> cartas)
+            </button>
+            <button type="button" class="btn-deck-send-quote" id="btnDeckSendQuote" onclick="app.openSubmitQuoteModal()">
+              📤 Enviar Cotización a Tienda
+            </button>
+            <button type="button" class="btn-deck-whatsapp" id="btnDeckWhatsApp" onclick="app.askDeckMissingWhatsApp()">
+              📲 WhatsApp Directo
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Enviar Solicitud de Cotización de Baraja a Telegram -->
+  <div class="modal-backdrop hidden" id="submitQuoteModal">
+    <div class="modal-dialog modal-dialog-quote-submit">
+      <div class="modal-header">
+        <div class="modal-title-with-badge">
+          <h3>📑 Enviar Cotización de Baraja a Tienda</h3>
+          <span class="badge-deck-format">Telegram + WhatsApp</span>
+        </div>
+        <button type="button" class="btn-close-modal" onclick="app.closeSubmitQuoteModal()">&times;</button>
+      </div>
+
+      <div class="modal-body-quote-submit">
+        <p style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:1rem; line-height:1.45;">
+          Enviaremos los detalles completos de tu baraja a nuestro equipo de bodega por <strong>Telegram</strong>. Analizaremos las cartas que no tenemos en existencia para conseguirlas y te responderemos directamente por <strong>WhatsApp</strong>.
+        </p>
+
+        <!-- Resumen Mini de la Baraja -->
+        <div class="quote-summary-mini-card" id="quoteMiniCard">
+          <!-- Rellenado dinámicamente -->
+        </div>
+
+        <form id="submitQuoteForm" onsubmit="event.preventDefault(); app.sendQuoteToStore();">
+          <div class="form-group" style="margin-top:1rem;">
+            <label for="quoteCustomerName" style="display:block; font-size:0.82rem; font-weight:600; margin-bottom:0.35rem;">Tu Nombre Completo *</label>
+            <input type="text" id="quoteCustomerName" required placeholder="Ej. Rodrigo Morales" style="width:100%; padding:0.6rem 0.8rem; background:rgba(0,0,0,0.3); border:1px solid var(--border-glass); border-radius:8px; color:var(--text-primary); font-size:0.9rem;" />
+          </div>
+
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; margin-top:0.75rem;">
+            <div class="form-group">
+              <label for="quoteCustomerPhone" style="display:block; font-size:0.82rem; font-weight:600; margin-bottom:0.35rem;">WhatsApp / Teléfono *</label>
+              <input type="tel" id="quoteCustomerPhone" required placeholder="10 dígitos (ej. 2871234567)" style="width:100%; padding:0.6rem 0.8rem; background:rgba(0,0,0,0.3); border:1px solid var(--border-glass); border-radius:8px; color:var(--text-primary); font-size:0.9rem;" />
+            </div>
+            <div class="form-group">
+              <label for="quoteCustomerEmail" style="display:block; font-size:0.82rem; font-weight:600; margin-bottom:0.35rem;">Correo (Opcional)</label>
+              <input type="email" id="quoteCustomerEmail" placeholder="tu@correo.com" style="width:100%; padding:0.6rem 0.8rem; background:rgba(0,0,0,0.3); border:1px solid var(--border-glass); border-radius:8px; color:var(--text-primary); font-size:0.9rem;" />
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-top:0.75rem;">
+            <label for="quoteNotes" style="display:block; font-size:0.82rem; font-weight:600; margin-bottom:0.35rem;">Notas Adicionales (Opcional)</label>
+            <textarea id="quoteNotes" rows="2" placeholder="Ej. Me interesan versiones Foil si están disponibles, o fecha de entrega." style="width:100%; padding:0.6rem 0.8rem; background:rgba(0,0,0,0.3); border:1px solid var(--border-glass); border-radius:8px; color:var(--text-primary); font-size:0.85rem; resize:none;"></textarea>
+          </div>
+
+          <div style="margin-top:1.25rem; display:flex; gap:0.75rem;">
+            <button type="button" class="btn-secondary" style="flex:1;" onclick="app.closeSubmitQuoteModal()">Cancelar</button>
+            <button type="submit" class="btn-primary" style="flex:2;" id="btnSubmitQuoteSend">
+              🚀 Transmitir Cotización a Bodega
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal de Éxito de Pedido -->
+  <div class="modal-backdrop hidden" id="orderSuccessModal">
+    <div class="modal-dialog" style="text-align:center;">
+      <div style="font-size:3rem; margin-bottom:0.5rem;">🎉</div>
+      <h3 style="font-size:1.4rem; color:var(--emerald);">¡Pedido Confirmado con Éxito!</h3>
+      <p style="margin:0.5rem 0 1rem; color:var(--text-secondary); font-size:0.9rem;">
+        Folio de Pedido: <strong id="succFolio" style="color:var(--cyan); font-family:var(--font-mono); font-size:1.1rem;">#TCG-0000</strong>
+      </p>
+
+      <div class="order-succ-details" id="succDetails">
+        <!-- Rellenado dinámicamente -->
+      </div>
+
+      <div class="telegram-alert-succ">
+        <span>🤖 <strong>Notificación Enviada:</strong> La ficha de este pedido fue transmitida en tiempo real al Bot de Telegram del equipo de TCGBinder.</span>
+      </div>
+
+      <button type="button" class="btn-primary" style="width:100%; margin-top:1rem;" onclick="app.closeOrderSuccessModal()">
+        Entendido / Seguir Explorando
+      </button>
+    </div>
+  </div>
+
+  <!-- ========================================================
+       MODAL: INSTRUCCIONES DE PAGO POR TRANSFERENCIA (SPEI)
+       ======================================================== -->
+  <div class="modal-backdrop hidden" id="paymentInstructionsModal">
+    <div class="modal-dialog modal-dialog-payment">
+      <div class="modal-header">
+        <div class="modal-title-with-badge">
+          <h3>🏦 Datos para Realizar Transferencia Bancaria</h3>
+          <span class="badge-status-pending">Pago en Proceso</span>
+        </div>
+        <button type="button" class="btn-close-modal" onclick="app.closePaymentInstructionsModal()">&times;</button>
+      </div>
+
+      <div class="modal-body-payment">
+        <div class="payment-folio-banner">
+          <div>
+            <span class="folio-label">Folio de Pedido:</span>
+            <strong class="folio-number" id="payModalFolio">#TCG-2026-0000</strong>
+          </div>
+          <div class="payment-status-pill">
+            <span class="pulse-dot-yellow"></span>
+            <span>Cartas Apartadas en Bodega</span>
+          </div>
+        </div>
+
+        <div class="payment-amount-box">
+          <span class="amount-label">Monto Total a Transferir:</span>
+          <div class="amount-value" id="payModalTotal">$0.00 <small>MXN</small></div>
+          <small class="amount-hint">Transfiere el monto exacto para validación inmediata y certificación con Banxico CEP.</small>
+        </div>
+
+        <div class="bank-card-display">
+          <div class="bank-card-header">
+            <span class="bank-name">BBVA México</span>
+            <span class="bank-badge">Cuenta de Negocio</span>
+          </div>
+          <div class="bank-data-list">
+            <div class="bank-data-row">
+              <span class="b-label">Beneficiario:</span>
+              <strong class="b-val" id="payModalBeneficiary">TCGBinder Tuxtepec</strong>
+            </div>
+            <div class="bank-data-row">
+              <span class="b-label">Cuenta CLABE Interbancaria:</span>
+              <div class="b-val-with-copy">
+                <code id="payModalClabe">012180001234567890</code>
+                <button type="button" class="btn-copy-mini" onclick="app.copyText(document.getElementById('payModalClabe').textContent, 'CLABE copiada al portapapeles')">📋 Copiar</button>
+              </div>
+            </div>
+            <div class="bank-data-row">
+              <span class="b-label">Número de Tarjeta de Débito:</span>
+              <div class="b-val-with-copy">
+                <code id="payModalCard">4152 3138 1234 5678</code>
+                <button type="button" class="btn-copy-mini" onclick="app.copyText(document.getElementById('payModalCard').textContent, 'Número de tarjeta copiado')">📋 Copiar</button>
+              </div>
+            </div>
+            <div class="bank-data-row highlight-concept-row" style="background:rgba(6,182,212,0.12); border:1px solid rgba(6,182,212,0.3); border-radius:8px; padding:0.6rem 0.8rem; margin:0.5rem 0;">
+              <div>
+                <span class="b-label" style="color:var(--cyan); font-weight:700;">🏷️ Concepto / Motivo de Pago (OBLIGATORIO):</span>
+                <div class="b-val-with-copy" style="margin-top:0.25rem;">
+                  <code id="payModalConcept" style="font-size:1.15rem; color:var(--gold); font-weight:bold; letter-spacing:1px;">TCG-XXXX</code>
+                  <button type="button" class="btn-copy-mini" onclick="app.copyText(document.getElementById('payModalConcept').textContent, 'Concepto copiado al portapapeles')">📋 Copiar Concepto</button>
+                </div>
+                <small style="color:var(--text-secondary); display:block; font-size:0.75rem; margin-top:0.35rem; line-height:1.3;">
+                  ⚠️ <strong>IMPORTANTE:</strong> Coloca exactamente este código en el campo <em>Concepto / Motivo</em> de tu app bancaria para que tu transferencia sea identificada de inmediato.
+                </small>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="payment-next-steps-card">
+          <h4>📌 Pasos Siguientes para Completar tu Compra:</h4>
+          <ol class="next-steps-list">
+            <li>Abre tu aplicación bancaria móvil (BBVA, Banorte, Santander, Nu, Mercado Pago, etc.) y realiza la transferencia por el monto exacto.</li>
+            <li>Coloca el código asignado en el campo <strong>Concepto / Motivo</strong> de tu transferencia.</li>
+            <li>En <strong class="text-cyan">Mi Cuenta &gt; Mis Pedidos</strong>, presiona <strong class="text-emerald">"Registrar Comprobante"</strong> e introduce tu Clave de Rastreo o referencia.</li>
+            <li>Nuestro equipo corroborará el ingreso en la cuenta bancaria y te notificará cuando comience el empaque y despacho.</li>
+          </ol>
+        </div>
+
+        <div class="payment-modal-footer">
+          <button type="button" class="btn-primary" onclick="app.openUserProfile('orders')">
+            📦 Ir a Mis Pedidos
+          </button>
+          <button type="button" class="btn-secondary" onclick="app.closePaymentInstructionsModal()">
+            Entendido / Continuar en la Tienda
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================
+       MODAL: MI CUENTA / PERFIL (MIS PEDIDOS, MENSAJES, COTIZACIONES, HISTORIAL)
+       ======================================================== -->
+  <div class="modal-backdrop hidden" id="userProfileModal">
+    <div class="modal-dialog modal-dialog-profile">
+      <div class="modal-header">
+        <div class="modal-title-with-badge">
+          <h3>👤 Mi Cuenta / Perfil</h3>
+          <span class="badge-user-type" id="profileModalUserType">Visitante (Cliente Guest)</span>
+        </div>
+        <button type="button" class="btn-close-modal" onclick="app.closeUserProfile()">&times;</button>
+      </div>
+
+      <!-- Pestañas de Navegación del Perfil -->
+      <div class="profile-tabs-bar">
+        <button type="button" class="profile-tab active" id="btnTabOrders" data-tab="orders" onclick="app.switchProfileTab('orders')">
+          <span class="tab-icon">📦</span>
+          <span>Mis Pedidos</span>
+          <span class="tab-badge" id="profileTabOrdersCount">0</span>
+        </button>
+        <button type="button" class="profile-tab" id="btnTabMessages" data-tab="messages" onclick="app.switchProfileTab('messages')">
+          <span class="tab-icon">💬</span>
+          <span>Mensajes</span>
+          <span class="tab-badge" id="profileTabMessagesCount">0</span>
+        </button>
+        <button type="button" class="profile-tab" id="btnTabQuotes" data-tab="quotes" onclick="app.switchProfileTab('quotes')">
+          <span class="tab-icon">📑</span>
+          <span>Cotizaciones</span>
+        </button>
+        <button type="button" class="profile-tab" id="btnTabHistory" data-tab="history" onclick="app.switchProfileTab('history')">
+          <span class="tab-icon">📜</span>
+          <span>Historial</span>
+        </button>
+      </div>
+
+      <div class="modal-body-profile">
+        <!-- Pestaña 1: Mis Pedidos -->
+        <div class="profile-tab-pane active" id="paneProfileOrders">
+          <div class="profile-pane-header">
+            <h4>📦 Seguimiento de Pedidos y Validación de Pagos</h4>
+            <div style="display:flex; gap:0.5rem; align-items:center;">
+              <button type="button" class="btn-refresh-sm" onclick="app.refreshMyOrders()">🔄 Actualizar Estatus</button>
+              <button type="button" class="btn-refresh-sm" style="background:rgba(239,68,68,0.15); border-color:rgba(239,68,68,0.35); color:#fca5a5;" onclick="app.clearClientHistory()">🧹 Limpiar Todo</button>
+            </div>
+          </div>
+          <div id="myOrdersListContainer" class="orders-list-container">
+            <!-- Rellenado dinámicamente con los pedidos -->
+          </div>
+        </div>
+
+        <!-- Pestaña 2: Mensajes y Notificaciones -->
+        <div class="profile-tab-pane hidden" id="paneProfileMessages">
+          <div class="profile-pane-header">
+            <h4>💬 Notificaciones y Avisos de la Tienda</h4>
+          </div>
+          <div id="myMessagesContainer" class="messages-list-container">
+            <!-- Rellenado dinámicamente -->
+          </div>
+        </div>
+
+        <!-- Pestaña 3: Cotizaciones de Barajas -->
+        <div class="profile-tab-pane hidden" id="paneProfileQuotes">
+          <div class="profile-pane-header">
+            <h4>📑 Barajas Cotizadas Recientemente</h4>
+            <button type="button" class="btn-primary-sm" onclick="app.closeUserProfile(); app.openDeckQuoterModal();">
+              ➕ Nueva Cotización de Rift Atlas
+            </button>
+          </div>
+          <div id="myQuotesContainer" class="quotes-list-container">
+            <!-- Rellenado dinámicamente -->
+          </div>
+        </div>
+
+        <!-- Pestaña 4: Historial de Compras -->
+        <div class="profile-tab-pane hidden" id="paneProfileHistory">
+          <div class="profile-pane-header">
+            <h4>📜 Historial de Compras Completadas</h4>
+            <button type="button" class="btn-refresh-sm" style="color:var(--rose); border-color:rgba(239,68,68,0.3);" onclick="app.clearClientHistory()">
+              🧹 Limpiar historial de prueba
+            </button>
+          </div>
+          <div id="myHistoryContainer" class="history-list-container">
+            <!-- Rellenado dinámicamente -->
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================
+       MODAL: REGISTRAR COMPROBANTE DE PAGO (SPEI)
+       ======================================================== -->
+  <div class="modal-backdrop hidden" id="speiValidationModal">
+    <div class="modal-dialog modal-dialog-spei">
+      <div class="modal-header">
+        <div class="modal-title-with-badge">
+          <h3>📤 Registrar Comprobante de Pago</h3>
+          <span class="badge-status-pending" id="speiModalFolioBadge">#TCG-2026-0000</span>
+        </div>
+        <button type="button" class="btn-close-modal" onclick="app.closeSpeiValidationModal()">&times;</button>
+      </div>
+
+      <div class="modal-body-spei">
+        <p class="spei-modal-desc">
+          Introduce la <strong>Clave de Rastreo SPEI</strong> o número de referencia de tu transferencia. Nuestro equipo administrativo verificará el ingreso en la cuenta bancaria para proceder con el empaque y despacho de tus cartas.
+        </p>
+
+        <div style="background:rgba(6,182,212,0.1); border:1px solid rgba(6,182,212,0.25); border-radius:6px; padding:0.6rem 0.8rem; margin-bottom:1rem; font-size:0.83rem; display:flex; justify-content:space-between; align-items:center;">
+          <div>Concepto asignado: <strong id="valSpeiExpectedConcept" style="color:var(--gold); font-size:1rem; letter-spacing:0.5px;">TCG-XXXX</strong></div>
+          <div>Total: <strong id="valSpeiExpectedTotal" style="color:var(--emerald); font-size:1rem;">$0.00 MXN</strong></div>
+        </div>
+
+        <form id="formValidateSpei" onsubmit="event.preventDefault(); app.submitSpeiValidation();">
+          <div class="form-group">
+            <label for="valSpeiTracking">Clave de Rastreo SPEI o Número de Referencia *:</label>
+            <input type="text" id="valSpeiTracking" placeholder="ej. 202611261234567890123456789012 o folio de app" required />
+            <small style="color:var(--text-muted); font-size:0.75rem;">Aparece en tu comprobante bancario móvil o en el resumen de la transferencia.</small>
+          </div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="valSpeiBank">Banco Emisor *:</label>
+              <select id="valSpeiBank" required>
+                <option value="BBVA México">BBVA México</option>
+                <option value="Santander">Santander</option>
+                <option value="Banorte">Banorte</option>
+                <option value="Citibanamex">Citibanamex</option>
+                <option value="HSBC">HSBC</option>
+                <option value="Scotiabank">Scotiabank</option>
+                <option value="Nu México">Nu México (STP)</option>
+                <option value="Mercado Pago">Mercado Pago (STP)</option>
+                <option value="Spin by OXXO">Spin by OXXO</option>
+                <option value="Otro">Otro Banco / STP</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="valSpeiAmount">Monto Transferido (MXN):</label>
+              <input type="text" id="valSpeiAmount" readonly style="background:rgba(255,255,255,0.05); color:var(--cyan); font-weight:700;" />
+            </div>
+          </div>
+
+          <div class="spei-val-actions">
+            <button type="submit" class="btn-primary" id="btnCertifySpei">
+              📨 Enviar Comprobante a Revisión
+            </button>
+            <button type="button" class="btn-secondary" onclick="app.closeSpeiValidationModal()">
+              Cancelar
+            </button>
+          </div>
+        </form>
+
+        <div id="speiLiveFeedbackBox" class="spei-live-feedback hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toastMessage" class="toast-message hidden"></div>
+
+  <footer class="main-footer">
+    <div class="container footer-content">
+      <div>
+        <h4 class="footer-brand">TCG<span>Binder</span></h4>
+        <p style="font-size:0.8rem; color:var(--text-secondary); margin-top:0.25rem;">
+          Especialistas en Riftbound TCG y Coleccionables. Despachos y entregas desde San Juan Bautista Tuxtepec, Oaxaca C.P. 68314.
+        </p>
+      </div>
+      <div class="footer-links">
+        <span>WhatsApp Oficial: <strong>+52 1 229 210 5146</strong></span>
+        <span>Envíos por Mexpost & Estafeta</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="inventory_data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

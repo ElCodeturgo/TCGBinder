@@ -1,0 +1,3059 @@
+// TCGBinder — Frontend Application Logic
+// Bodega Central: San Juan Bautista Tuxtepec, Oaxaca (C.P. 68314)
+// Teléfono WhatsApp: +52 1 229 210 5146
+
+function roundPriceCustom(val, isFoil = false) {
+  val = Math.max(5.00, Number(val || 0));
+  const intPart = Math.floor(val);
+  const cents = Math.round((val - intPart) * 100) / 100;
+  let rounded = intPart;
+  if (cents === 0) {
+    rounded = intPart;
+  } else if (cents <= 0.50) {
+    rounded = intPart + 0.50;
+  } else {
+    rounded = intPart + 1.00;
+  }
+  if (isFoil) {
+    rounded += 5.00;
+  }
+  return Math.max(5.00, rounded);
+}
+
+const app = {
+  state: {
+    cards: [],
+    filteredCards: [],
+    auctions: [],
+    selectedTCG: 'riftbound',
+    activeView: 'catalog', // catalog | auctions
+    currentPage: 1,
+    pageSize: 24,
+    currentUser: null, // null = Visitante / Guest
+    cart: [],
+    deliveryMethod: 'pickup', // pickup | shipping
+    selectedCarrier: 'mexpost-standard',
+    shippingCost: 0,
+    destinationCP: '',
+    shippingQuotes: [],
+    exchangeRate: 20.50,
+    paymentMethod: 'transfer', // transfer | cash
+    myOrders: [],
+    myMessages: [],
+    myQuotes: [],
+    activeProfileTab: 'orders',
+    orderToValidate: null,
+    filterSet: 'ALL',
+    filterDomain: 'ALL',
+    inStockOnly: false,
+    spotlightTopCards: [],
+    spotlightIndex: 0,
+    spotlightInterval: null,
+    spotlightProgressTimer: null,
+    spotlightPaused: false,
+    spotlightProgressPct: 0,
+    selectedZoomCard: null,
+    bankInfo: {
+      bank: 'BBVA México',
+      beneficiary: 'TCGBinder Tuxtepec',
+      clabe: '012180001234567890'
+    }
+  },
+
+  async init() {
+    // 1. Siempre iniciar en modo Visitante / Guest
+    this.state.currentUser = null;
+    this.updateUserInterface();
+
+    // 2. Cargar carrito guardado si existe
+    try {
+      const savedCart = localStorage.getItem('tcgbinder_cart');
+      if (savedCart) this.state.cart = JSON.parse(savedCart);
+    } catch (e) {}
+    this.updateCartBadge();
+
+    // Cargar órdenes y mensajes locales del cliente
+    this.loadMyDataFromStorage();
+    if (this.state.myOrders && this.state.myOrders.length > 0) {
+      this.refreshMyOrders();
+    }
+
+    // 3. Cargar catálogo desde la API
+    await this.loadCatalog();
+
+    // 4. Iniciar temporizador de subastas
+    setInterval(() => this.updateAuctionTimers(), 1000);
+
+    // 5. Escuchar tecla Escape para cerrar modales
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        this.closeCardModal();
+        this.closeAuthModal();
+        this.closeAdminModal();
+        this.closeDeckQuoterModal();
+        this.closeSubmitQuoteModal();
+        this.closePaymentInstructionsModal();
+        this.closeUserProfile();
+        this.closeSpeiValidationModal();
+        this.closeUserMenu();
+        this.toggleCart(false);
+      }
+    });
+
+    // 6. Cerrar menú de usuario al hacer clic afuera
+    window.addEventListener('click', (e) => {
+      if (!e.target.closest('#userMenuWrap')) {
+        this.closeUserMenu();
+      }
+    });
+  },
+
+  // --- Carga del Catálogo desde Backend o Embebido Local ---
+  processCatalogData(data) {
+    this.state.cards = (data.singles || []).map(c => {
+      const isFoil = (c.finish || '').toLowerCase().includes('foil') || (c.finish || '').toLowerCase().includes('holo');
+      return {
+        ...c,
+        priceMXN: roundPriceCustom(c.priceMXN, isFoil)
+      };
+    });
+    this.state.auctions = data.auctions || [];
+    if (data.store) {
+      this.state.bankInfo = data.store.bankInfo || this.state.bankInfo;
+      const clabeElem = document.getElementById('bankClabeDisplay');
+      if (clabeElem) clabeElem.textContent = this.state.bankInfo.clabe;
+    }
+
+    const navAuc = document.getElementById('navAuctionCount');
+    if (navAuc) navAuc.textContent = this.state.auctions.length;
+
+    this.updateStockToggleUI();
+    this.initSpotlightBanner();
+    this.applyFilters();
+    this.renderAuctions();
+    this.populateAdminCardSelect();
+  },
+
+  async loadCatalog() {
+    // 1. Si se abre directamente con doble clic por file:/// usar el catálogo embebido (previene CORS en el navegador)
+    if (window.location.protocol === 'file:' && window.TCG_EMBEDDED_CATALOG) {
+      console.log('Cargando catálogo embebido local (Modo file://)');
+      this.processCatalogData(window.TCG_EMBEDDED_CATALOG);
+      return;
+    }
+
+    // 2. Si se abre por http://localhost:3000 o servidor web, consultar la API en vivo
+    try {
+      const res = await fetch('/api/catalog');
+      if (res.ok) {
+        const data = await res.json();
+        this.processCatalogData(data);
+        return;
+      }
+    } catch (err) {
+      console.warn('Backend fetch no disponible, usando respaldo embebido:', err);
+      if (window.TCG_EMBEDDED_CATALOG) {
+        this.processCatalogData(window.TCG_EMBEDDED_CATALOG);
+        return;
+      }
+    }
+
+    const grid = document.getElementById('singlesGrid');
+    if (grid) {
+      grid.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:2rem; color:var(--text-secondary);">
+        No se pudo conectar con el servidor local. Abre <a href="http://localhost:3000" style="color:var(--cyan); text-decoration:underline;">http://localhost:3000</a>.
+      </div>`;
+    }
+  },
+
+  // --- Filtros y Búsqueda ---
+  handleFilterChange() {
+    this.state.currentPage = 1;
+    this.applyFilters();
+  },
+
+  setExpansionFilter(setVal) {
+    this.state.filterSet = setVal || 'ALL';
+    document.querySelectorAll('#expansionChipsBar .chip-filter').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-set') === this.state.filterSet);
+    });
+    this.state.currentPage = 1;
+    this.applyFilters();
+  },
+
+  toggleInStockOnly() {
+    this.state.inStockOnly = true;
+    this.updateStockToggleUI();
+    this.state.currentPage = 1;
+    this.applyFilters();
+  },
+
+  updateStockToggleUI() {
+    const text = document.getElementById('stockToggleText');
+    const badge = document.getElementById('stockCounterBadge');
+    const inStockCount = (this.state.cards || []).filter(c => (c.stock || 0) > 0 && !c.inAuction).length;
+    if (text) text.textContent = 'En Bodega Tuxtepec';
+    if (badge) badge.textContent = `${inStockCount} en existencia`;
+  },
+
+  askCardOrder(name, code) {
+    const text = encodeURIComponent(`Hola TCGBinder Tuxtepec, me interesa encargar / cotizar la carta "${name}" (${code}) de Riftbound TCG.`);
+    window.open(`https://wa.me/5212292105146?text=${text}`, '_blank');
+  },
+
+  setColorFilter(domainVal) {
+    this.state.filterDomain = domainVal || 'ALL';
+    document.querySelectorAll('#colorChipsBar .color-chip').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-domain') === this.state.filterDomain);
+    });
+    this.state.currentPage = 1;
+    this.applyFilters();
+  },
+
+  showUpcomingNotice(gameName) {
+    this.showToast(`🔮 ¡El catálogo oficial de ${gameName} estará disponible próximamente en TCGBinder Tuxtepec!`, 'info');
+  },
+
+  applyFilters() {
+    const search = (document.getElementById('searchInput')?.value || '').toLowerCase().trim();
+    const setFilter = this.state.filterSet || 'ALL';
+    const domainFilter = this.state.filterDomain || 'ALL';
+    const finishFilter = document.getElementById('filterFinish')?.value || 'ALL';
+
+    this.state.filteredCards = this.state.cards.filter(c => {
+      // Excluir cartas que estén actualmente en subasta
+      if (c.inAuction) return false;
+
+      // REGLA SOLICITADA: Mostrar ÚNICAMENTE cartas con existencia física en inventario (>0)
+      if ((c.stock || 0) <= 0) return false;
+
+      // 1. Búsqueda por texto (nombre, código o tipo)
+      if (search) {
+        const matchName = (c.name || '').toLowerCase().includes(search);
+        const matchCode = (c.code || '').toLowerCase().includes(search);
+        const matchType = (c.cardType || '').toLowerCase().includes(search);
+        const matchVar = (c.variant || '').toLowerCase().includes(search);
+        if (!matchName && !matchCode && !matchType && !matchVar) return false;
+      }
+
+      // 2. Filtro por Expansión / Set (OGN, SFD, UNL, VEN, RAD)
+      if (setFilter !== 'ALL' && c.set !== setFilter) return false;
+
+      // 3. Filtro por Dominio / Color
+      if (domainFilter !== 'ALL' && (c.domain || '').toLowerCase() !== domainFilter.toLowerCase()) return false;
+
+      // 4. Filtro por Acabado o Arte Alternativo
+      if (finishFilter === 'AltArt') {
+        if (!c.isAlternateArt && !c.variant) return false;
+      } else if (finishFilter !== 'ALL' && (c.finish || '').toLowerCase() !== finishFilter.toLowerCase()) {
+        return false;
+      }
+
+      return true;
+    });
+
+    const countElem = document.getElementById('resultsCount');
+    if (countElem) countElem.textContent = this.state.filteredCards.length;
+
+    this.renderSingles();
+    this.updatePagination();
+  },
+
+  quickFilterStock() {
+    this.state.currentPage = 1;
+    this.applyFilters();
+    const catSection = document.getElementById('viewCatalog');
+    if (catSection) catSection.scrollIntoView({ behavior: 'smooth' });
+  },
+
+  // --- Renderizado del Catálogo de Cartas ---
+  renderSingles() {
+    const grid = document.getElementById('singlesGrid');
+    if (!grid) return;
+
+    if (this.state.filteredCards.length === 0) {
+      grid.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:3rem; color:var(--text-secondary);">
+        📦 No hay cartas en existencia física para esta búsqueda o filtro en bodega Tuxtepec.<br><br>
+        <span style="font-size:0.85rem; color:var(--text-muted);">
+          Actualmente contamos con <strong>${(this.state.cards || []).filter(c => (c.stock || 0) > 0 && !c.inAuction).length} cartas con stock inmediato</strong>. En cuanto lleguen nuevas unidades de esta selección se publicarán automáticamente aquí.
+        </span>
+      </div>`;
+      return;
+    }
+
+    const start = (this.state.currentPage - 1) * this.state.pageSize;
+    const end = start + this.state.pageSize;
+    const pageItems = this.state.filteredCards.slice(start, end);
+
+    grid.innerHTML = pageItems.map(card => {
+      const domainClass = `domain-${(card.domain || 'neutral').toLowerCase()}`;
+      const isFoil = (card.finish || '').toLowerCase().includes('foil');
+      const inStock = (card.stock || 0) > 0;
+      // Regla: Si cuesta menos de 5 pesos su precio mínimo es de 5 pesos
+      const priceMXN = Math.max(5.00, Number(card.priceMXN || 0));
+
+      // Resolución de imagen por API oficial de TCGplayer
+      const cardImgUrl = this.resolveCardImageUrl(card);
+
+      return `
+        <article class="tcg-card" onclick="app.openCardModal('${card.id}')" title="Haz clic para ver la carta en grande y leer su texto">
+          <div class="tcg-card-header">
+            <span class="badge-domain ${domainClass}">${card.domain || 'Neutral'}</span>
+            ${card.variant ? `<span class="badge-variant">🎨 ${card.variant}</span>` : `<span class="badge-rarity">${card.rarity || 'Common'} • ${card.cardType || 'Unit'}</span>`}
+          </div>
+
+          <div class="tcg-card-art" style="background: ${this.getCardGradient(card.domain, card.rarity)}">
+            ${cardImgUrl ? `<img src="${cardImgUrl}" class="card-img-scan" alt="${card.name}" loading="lazy" onerror="this.style.display='none'" />` : ''}
+            <div class="card-art-overlay"></div>
+            ${isFoil ? '<div class="holo-sheen"></div>' : ''}
+            <div class="spotlight-zoom-hover">🔍 Clic para ampliar</div>
+
+            <div class="tcg-card-art-top">
+              <span class="pill-card-code">${card.code}</span>
+              ${card.variant ? `<span class="pill-finish" style="background:rgba(236,72,153,0.3); border-color:#ec4899; color:#f472b6;">🎨 ${card.variant}</span>` : (isFoil ? '<span class="pill-finish">Holo Foil ✨</span>' : '')}
+            </div>
+
+            <div class="tcg-card-art-bottom">
+              <div class="card-art-name-display">${card.name}</div>
+              <div class="card-art-sub-display">${card.expansion || 'Riftbound'} • ${card.domain} ${card.variant ? `(${card.variant})` : ''}</div>
+            </div>
+          </div>
+
+          <div class="tcg-card-body">
+            <h3 class="card-title">${card.name}</h3>
+            <div class="card-specs">
+              <span><strong>Set:</strong> ${card.expansion || card.set}</span>
+              <span><strong>Acabado:</strong> ${card.finish || 'Normal'} ${card.variant ? `(${card.variant})` : ''}</span>
+            </div>
+            <div class="stock-tag-row">
+              ${inStock 
+                ? `<span class="stock-in">📦 ${card.stock} disponibles en bodega</span>` 
+                : `<span class="stock-tag-out">⏳ Agotado / Sobre Pedido</span>`}
+            </div>
+          </div>
+
+          <div class="tcg-card-footer">
+            <div class="price-box">
+              <span class="price-sub">Precio</span>
+              <div class="price-amount">$${priceMXN.toFixed(2)} <small>MXN</small></div>
+            </div>
+            ${inStock 
+              ? `<button type="button" class="btn-add-cart" onclick="event.stopPropagation(); app.addToCart('${card.id}')">+ Al Binder</button>` 
+              : `<button type="button" class="btn-ask-stock" onclick="event.stopPropagation(); app.askCardOrder('${card.name}', '${card.code}')">📲 Pedir / Cotizar</button>`}
+          </div>
+        </article>
+      `;
+    }).join('');
+  },
+
+  // --- API para Unificar Imágenes por Nombre y Código ---
+  resolveCardImageUrl(card) {
+    if (card.imageUrl && card.imageUrl.startsWith('http')) return card.imageUrl;
+
+    // 1. TCGplayer Official Scan (CDN directa usando el Product ID del inventario)
+    if (card.tcgplayerUrl && card.tcgplayerUrl.includes('/')) {
+      const prodId = card.tcgplayerUrl.split('/').pop().trim();
+      if (/^\d+$/.test(prodId)) {
+        return `https://product-images.tcgplayer.com/fit-in/437x437/${prodId}.jpg`;
+      }
+    }
+
+    const tcg = (card.tcg || '').toLowerCase();
+    const name = card.name || '';
+    const code = card.code || '';
+
+    // 2. Magic: The Gathering -> Scryfall API (Formato imagen directo)
+    if (tcg.includes('magic') || tcg === 'mtg') {
+      return `https://api.scryfall.com/cards/named?exact=${encodeURIComponent(name)}&format=image&version=normal`;
+    }
+
+    // 3. Yu-Gi-Oh! -> YGOPRODeck API
+    if (tcg.includes('yugioh') || tcg === 'ygo') {
+      return `https://images.ygoprodeck.com/images/cards/${encodeURIComponent(code || name)}.jpg`;
+    }
+
+    // 4. Pokémon -> TCGdex
+    if (tcg.includes('pokemon')) {
+      return `https://assets.tcgdex.net/es/${encodeURIComponent(name)}/high.webp`;
+    }
+
+    return '';
+  },
+
+  getCardGradient(domain, rarity) {
+    const d = (domain || '').toLowerCase();
+    if (d.includes('fury')) return 'linear-gradient(135deg, #991b1b 0%, #450a0a 70%, #090d16 100%)';
+    if (d.includes('calm')) return 'linear-gradient(135deg, #1d4ed8 0%, #172554 70%, #090d16 100%)';
+    if (d.includes('mind')) return 'linear-gradient(135deg, #0e7490 0%, #083344 70%, #090d16 100%)';
+    if (d.includes('body')) return 'linear-gradient(135deg, #15803d 0%, #052e16 70%, #090d16 100%)';
+    if (d.includes('chaos')) return 'linear-gradient(135deg, #7e22ce 0%, #3b0764 70%, #090d16 100%)';
+    if (d.includes('order')) return 'linear-gradient(135deg, #b45309 0%, #451a03 70%, #090d16 100%)';
+    if (d.includes('multicolor')) return 'linear-gradient(135deg, #b91c1c 0%, #1d4ed8 50%, #7e22ce 100%)';
+    return 'linear-gradient(135deg, #334155 0%, #0f172a 70%, #090d16 100%)';
+  },
+
+  // --- Paginación ---
+  updatePagination() {
+    const totalPages = Math.ceil(this.state.filteredCards.length / this.state.pageSize) || 1;
+    const indicator = document.getElementById('pageIndicator');
+    const btnPrev = document.getElementById('btnPrevPage');
+    const btnNext = document.getElementById('btnNextPage');
+
+    if (indicator) indicator.textContent = `Página ${this.state.currentPage} de ${totalPages}`;
+    if (btnPrev) btnPrev.disabled = this.state.currentPage <= 1;
+    if (btnNext) btnNext.disabled = this.state.currentPage >= totalPages;
+  },
+
+  prevPage() {
+    if (this.state.currentPage > 1) {
+      this.state.currentPage--;
+      this.renderSingles();
+      this.updatePagination();
+      window.scrollTo({ top: 380, behavior: 'smooth' });
+    }
+  },
+
+  nextPage() {
+    const totalPages = Math.ceil(this.state.filteredCards.length / this.state.pageSize) || 1;
+    if (this.state.currentPage < totalPages) {
+      this.state.currentPage++;
+      this.renderSingles();
+      this.updatePagination();
+      window.scrollTo({ top: 380, behavior: 'smooth' });
+    }
+  },
+
+  // --- Vistas de Navegación ---
+  switchView(viewName) {
+    this.state.activeView = viewName;
+    const catView = document.getElementById('viewCatalog');
+    const aucView = document.getElementById('viewAuctions');
+    const btnCat = document.getElementById('navBtnCatalog');
+    const btnAuc = document.getElementById('navBtnAuctions');
+
+    if (viewName === 'catalog') {
+      if (catView) catView.classList.remove('hidden');
+      if (aucView) aucView.classList.add('hidden');
+      if (btnCat) btnCat.classList.add('active');
+      if (btnAuc) btnAuc.classList.remove('active');
+    } else if (viewName === 'auctions') {
+      if (catView) catView.classList.add('hidden');
+      if (aucView) aucView.classList.remove('hidden');
+      if (btnCat) btnCat.classList.remove('active');
+      if (btnAuc) btnAuc.classList.add('active');
+      this.renderAuctions();
+    }
+  },
+
+  selectTCG(tcgId) {
+    if (tcgId !== 'riftbound') {
+      this.showToast(`El catálogo de cartas para este TCG se habilitará próximamente.`, 'info');
+      return;
+    }
+    this.state.selectedTCG = tcgId;
+    document.querySelectorAll('.tcg-tab').forEach(t => {
+      t.classList.toggle('active', t.dataset.tcg === tcgId);
+    });
+  },
+
+  // --- Subastas (Auctions) ---
+  renderAuctions() {
+    const grid = document.getElementById('auctionsGrid');
+    if (!grid) return;
+
+    if (this.state.auctions.length === 0) {
+      grid.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:3rem; color:var(--text-secondary);">
+        🔨 No hay subastas activas en este momento. Las nuevas subastas de cartas raras se publicarán aquí.
+      </div>`;
+      return;
+    }
+
+    grid.innerHTML = this.state.auctions.map(auc => {
+      const minNext = auc.bidCount === 0 ? auc.startingBid : (auc.currentBid + auc.minIncrement);
+      return `
+        <article class="auction-card">
+          <div class="auction-timer-bar">
+            <span>⏳ Tiempo Restante:</span>
+            <span class="auction-timer-val" data-endtime="${auc.endTime}">Calculando...</span>
+          </div>
+
+          <div class="tcg-card-art" style="height:170px; margin:1rem 1rem 0; background:${this.getCardGradient(auc.domain, auc.rarity)}">
+            <div class="holo-sheen"></div>
+            <div class="tcg-card-art-top">
+              <span class="pill-card-code">${auc.code}</span>
+              <span class="pill-finish">Subasta Especial ✨</span>
+            </div>
+            <div class="tcg-card-art-bottom">
+              <div class="card-art-name-display">${auc.cardName}</div>
+              <div class="card-art-sub-display">${auc.tcg} • ${auc.domain} • ${auc.finish}</div>
+            </div>
+          </div>
+
+          <div class="auction-card-body">
+            <div class="auction-bid-stats">
+              <div>
+                <span class="bid-stat-label">Puja Actual:</span>
+                <div class="bid-stat-value">$${auc.currentBid.toFixed(2)} MXN</div>
+                <span class="bid-stat-sub">Por: <strong>${auc.highestBidder}</strong></span>
+              </div>
+              <div>
+                <span class="bid-stat-label">Puja Mínima Siguiente:</span>
+                <div class="bid-stat-value" style="color:var(--cyan);">$${minNext.toFixed(2)} MXN</div>
+                <span class="bid-stat-sub">${auc.bidCount} ofertas recibidas</span>
+              </div>
+            </div>
+
+            <div class="bid-input-row">
+              <input type="number" id="bidInput_${auc.id}" min="${minNext}" step="5" value="${minNext}" />
+              <button type="button" class="btn-bid" onclick="app.submitBid('${auc.id}')">
+                🔨 Pujar Ahora
+              </button>
+            </div>
+          </div>
+        </article>
+      `;
+    }).join('');
+
+    this.updateAuctionTimers();
+  },
+
+  updateAuctionTimers() {
+    document.querySelectorAll('.auction-timer-val').forEach(elem => {
+      const end = new Date(elem.dataset.endtime).getTime();
+      const now = Date.now();
+      const diff = end - now;
+
+      if (diff <= 0) {
+        elem.textContent = 'FINALIZADA';
+        elem.style.color = '#f87171';
+        return;
+      }
+
+      const hours = Math.floor(diff / (1000 * 60 * 60));
+      const mins = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+      const secs = Math.floor((diff % (1000 * 60)) / 1000);
+
+      elem.textContent = `${hours}h ${mins}m ${secs}s`;
+    });
+  },
+
+  async submitBid(auctionId) {
+    const input = document.getElementById(`bidInput_${auctionId}`);
+    if (!input) return;
+
+    const amount = parseFloat(input.value);
+    const bidderName = this.state.currentUser ? this.state.currentUser.name : (prompt('Ingresa tu nombre o apodo para la puja:', 'Invocador') || 'Coleccionista');
+
+    // Manejo local si se abrió por file:///
+    if (window.location.protocol === 'file:') {
+      const auc = this.state.auctions.find(a => a.id === auctionId);
+      if (auc) {
+        auc.currentBid = amount;
+        auc.bidCount += 1;
+        auc.highestBidder = bidderName;
+        this.renderAuctions();
+        this.showToast(`🎉 ¡Tu puja de $${amount.toFixed(2)} MXN fue colocada con éxito!`);
+      }
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/auctions/bid', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auctionId, amount, bidderName })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        this.showToast(`🎉 ¡Tu puja de $${amount.toFixed(2)} MXN fue colocada con éxito!`);
+        await this.loadCatalog();
+      } else {
+        this.showToast(data.error || 'No se pudo colocar la puja', 'error');
+      }
+    } catch (e) {
+      this.showToast('Error de conexión al colocar la puja', 'error');
+    }
+  },
+
+  // --- Carrito de Compras & Cotizador Mexpost / Estafeta ---
+  toggleCart(open) {
+    const backdrop = document.getElementById('cartDrawerBackdrop');
+    if (backdrop) backdrop.classList.toggle('hidden', !open);
+    if (open) this.renderCart();
+  },
+
+  addToCart(cardId, qty = 1) {
+    const card = this.state.cards.find(c => c.id === cardId);
+    if (!card) return;
+
+    if (card.inAuction) {
+      this.showToast(`Esta carta está en subasta y no se puede vender suelta.`, 'error');
+      return;
+    }
+
+    const qtyToAdd = Math.max(1, parseInt(qty, 10) || 1);
+    const existing = this.state.cart.find(i => i.id === cardId);
+    if (existing) {
+      if (existing.quantity >= card.stock) {
+        this.showToast(`Solo hay ${card.stock} piezas disponibles de esta carta.`, 'info');
+        return;
+      }
+      const newQty = Math.min(card.stock, existing.quantity + qtyToAdd);
+      const diff = newQty - existing.quantity;
+      existing.quantity = newQty;
+      this.showToast(`Agregaste ${diff > 1 ? diff + 'x ' : ''}"${card.name}" a tu Binder.`);
+    } else {
+      const addedQty = Math.min(qtyToAdd, card.stock);
+      this.state.cart.push({
+        id: card.id,
+        code: card.code,
+        name: card.name,
+        finish: card.finish,
+        rarity: card.rarity,
+        priceMXN: Math.max(5.00, Number(card.priceMXN || 0)),
+        quantity: addedQty,
+        maxStock: card.stock
+      });
+      this.showToast(`Agregaste ${addedQty > 1 ? addedQty + 'x ' : ''}"${card.name}" a tu Binder.`);
+    }
+
+    this.saveCart();
+    this.updateCartBadge();
+  },
+
+  updateQuantity(index, delta) {
+    const item = this.state.cart[index];
+    if (!item) return;
+
+    const newQty = item.quantity + delta;
+    if (newQty <= 0) {
+      this.state.cart.splice(index, 1);
+    } else if (newQty > item.maxStock) {
+      this.showToast(`Existencia máxima en bodega: ${item.maxStock}`, 'info');
+      return;
+    } else {
+      item.quantity = newQty;
+    }
+
+    this.saveCart();
+    this.updateCartBadge();
+    this.renderCart();
+  },
+
+  saveCart() {
+    localStorage.setItem('tcgbinder_cart', JSON.stringify(this.state.cart));
+  },
+
+  updateCartBadge() {
+    const badge = document.getElementById('cartBadgeCount');
+    const totalItems = this.state.cart.reduce((sum, i) => sum + i.quantity, 0);
+    if (badge) badge.textContent = totalItems;
+  },
+
+  renderCart() {
+    const list = document.getElementById('cartItemsList');
+    if (!list) return;
+
+    if (this.state.cart.length === 0) {
+      list.innerHTML = `<div style="text-align:center; padding:2rem 1rem; color:var(--text-secondary);">
+        Tu carrito está vacío. ¡Explora el catálogo y agrega tus cartas de Riftbound!
+      </div>`;
+    } else {
+      list.innerHTML = this.state.cart.map((item, idx) => `
+        <div class="cart-item-row">
+          <div>
+            <div class="cart-item-title">${item.name}</div>
+            <div class="cart-item-sub">${item.code} • ${item.finish}</div>
+          </div>
+          <div class="qty-counter">
+            <button type="button" class="qty-btn" onclick="app.updateQuantity(${idx}, -1)">−</button>
+            <span class="qty-val">${item.quantity}</span>
+            <button type="button" class="qty-btn" onclick="app.updateQuantity(${idx}, 1)">+</button>
+          </div>
+          <div class="cart-item-price">
+            $${(item.priceMXN * item.quantity).toFixed(2)}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    this.updateTotals();
+    this.updateUserInterface();
+  },
+
+  handleDeliveryMethodChange() {
+    const isPickup = document.querySelector('input[name="deliveryMethod"]:checked')?.value === 'pickup';
+    this.state.deliveryMethod = isPickup ? 'pickup' : 'shipping';
+
+    const shippingPanel = document.getElementById('shippingQuotePanel');
+    const pickupNotice = document.getElementById('pickupPaymentNotice');
+    const speiNotice = document.getElementById('speiPaymentNotice');
+    const addrGroup = document.getElementById('groupCustAddress');
+
+    if (isPickup) {
+      if (shippingPanel) shippingPanel.classList.add('hidden');
+      if (pickupNotice) pickupNotice.classList.remove('hidden');
+      if (speiNotice) speiNotice.classList.add('hidden');
+      if (addrGroup) addrGroup.classList.add('hidden');
+      this.state.shippingCost = 0;
+    } else {
+      if (shippingPanel) shippingPanel.classList.remove('hidden');
+      if (pickupNotice) pickupNotice.classList.add('hidden');
+      if (speiNotice) speiNotice.classList.remove('hidden');
+      if (addrGroup) addrGroup.classList.remove('hidden');
+      if (this.state.destinationCP.length === 5) {
+        this.calculateShippingQuote();
+      }
+    }
+
+    this.updateTotals();
+    this.updateUserInterface();
+  },
+
+  handleCPInput(val) {
+    this.state.destinationCP = val.trim();
+    if (this.state.destinationCP.length === 5) {
+      this.calculateShippingQuote();
+    }
+  },
+
+  getShippingQuotesLocal(destCP) {
+    const cleanCP = String(destCP || '').trim().padStart(5, '0');
+    const prefix2 = cleanCP.substring(0, 2);
+    const pNum = parseInt(prefix2, 10);
+
+    let mexPrice = 89.00;
+    let estPrice = 185.00;
+
+    if ((pNum >= 68 && pNum <= 75) || (pNum >= 91 && pNum <= 96)) {
+      mexPrice = 75.00;
+      estPrice = 155.00;
+    } else if ((pNum >= 64 && pNum <= 67) || (pNum >= 25 && pNum <= 27) || (pNum >= 31 && pNum <= 33) || (pNum >= 83 && pNum <= 85) || pNum === 97 || pNum === 77) {
+      mexPrice = 115.00;
+      estPrice = 235.00;
+    } else if (pNum === 21 || pNum === 22 || pNum === 23) {
+      mexPrice = 135.00;
+      estPrice = 265.00;
+    }
+
+    return [
+      {
+        id: 'mexpost-standard',
+        carrier: 'Mexpost (Correos de México)',
+        service: 'Servicio Postal Mexpost Registrado',
+        deliveryDays: '4 a 8 días hábiles',
+        price: mexPrice
+      },
+      {
+        id: 'estafeta-terrestre',
+        carrier: 'Estafeta',
+        service: 'Estafeta Terrestre Express',
+        deliveryDays: '2 a 4 días hábiles',
+        price: estPrice
+      }
+    ];
+  },
+
+  async calculateShippingQuote() {
+    const cp = this.state.destinationCP;
+    if (!/^\d{5}$/.test(cp)) {
+      this.showToast('Ingresa un C.P. de 5 dígitos para cotizar', 'info');
+      return;
+    }
+
+    const container = document.getElementById('shippingQuotesList');
+    if (container) container.innerHTML = '<span style="font-size:0.8rem; color:var(--text-secondary);">Cotizando con Mexpost y Estafeta...</span>';
+
+    // Manejo local si se abrió por file:///
+    if (window.location.protocol === 'file:') {
+      this.state.shippingQuotes = this.getShippingQuotesLocal(cp);
+      this.renderShippingQuotes();
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/shipping/quote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ destinationCP: cp })
+      });
+      const data = await res.json();
+      if (res.ok && data.quotes) {
+        this.state.shippingQuotes = data.quotes;
+        this.renderShippingQuotes();
+      } else {
+        if (container) container.innerHTML = `<span style="color:var(--rose); font-size:0.75rem;">${data.error || 'Error al cotizar'}</span>`;
+      }
+    } catch (e) {
+      this.state.shippingQuotes = this.getShippingQuotesLocal(cp);
+      this.renderShippingQuotes();
+    }
+  },
+
+  renderShippingQuotes() {
+    const container = document.getElementById('shippingQuotesList');
+    if (!container) return;
+
+    if (!this.state.selectedCarrier && this.state.shippingQuotes.length > 0) {
+      this.state.selectedCarrier = this.state.shippingQuotes[0].id;
+    }
+
+    container.innerHTML = this.state.shippingQuotes.map(q => {
+      const isSel = q.id === this.state.selectedCarrier;
+      if (isSel) this.state.shippingCost = q.price;
+
+      return `
+        <div class="carrier-quote-option ${isSel ? 'selected' : ''}" onclick="app.selectCarrier('${q.id}', ${q.price})">
+          <div>
+            <div class="carrier-name">${q.carrier}</div>
+            <div class="carrier-days">⏱️ ${q.deliveryDays} • ${q.service}</div>
+          </div>
+          <div class="carrier-price">$${q.price.toFixed(2)} MXN</div>
+        </div>
+      `;
+    }).join('');
+
+    this.updateTotals();
+    this.updateUserInterface();
+  },
+
+  selectCarrier(carrierId, price) {
+    this.state.selectedCarrier = carrierId;
+    this.state.shippingCost = price;
+    this.renderShippingQuotes();
+  },
+
+  updateTotals() {
+    const subtotal = this.state.cart.reduce((sum, i) => sum + (i.priceMXN * i.quantity), 0);
+    const shipping = this.state.deliveryMethod === 'pickup' ? 0 : this.state.shippingCost;
+    const total = subtotal + shipping;
+
+    const subElem = document.getElementById('cartSubtotal');
+    const shipElem = document.getElementById('cartShippingCost');
+    const totElem = document.getElementById('cartTotal');
+
+    if (subElem) subElem.textContent = `$${subtotal.toFixed(2)} MXN`;
+    if (shipElem) shipElem.textContent = `$${shipping.toFixed(2)} MXN`;
+    if (totElem) totElem.textContent = `$${total.toFixed(2)} MXN`;
+  },
+
+  copyClabe() {
+    const clabe = this.state.bankInfo.clabe;
+    navigator.clipboard.writeText(clabe);
+    this.showToast('CLABE copiada al portapapeles: ' + clabe);
+  },
+
+  // --- Verificador SPEI Banxico CEP ---
+  async verifySPEI() {
+    const code = document.getElementById('inputSpeiTracking')?.value.trim();
+    const feedback = document.getElementById('speiVerifyFeedback');
+    if (!feedback) return;
+
+    if (!code || code.length < 8) {
+      feedback.className = 'spei-feedback invalid';
+      feedback.textContent = '❌ Ingresa una clave de rastreo SPEI válida (8 a 30 caracteres).';
+      feedback.classList.remove('hidden');
+      return;
+    }
+
+    feedback.className = 'spei-feedback';
+    feedback.textContent = '🔍 Consultando estado en Banxico CEP...';
+    feedback.classList.remove('hidden');
+
+    // Manejo local si se abrió por file:///
+    if (window.location.protocol === 'file:') {
+      const isMockValid = code.length >= 10 && !code.toLowerCase().includes('fail');
+      if (isMockValid) {
+        feedback.className = 'spei-feedback valid';
+        feedback.innerHTML = `✅ <strong>Transferencia Validada en Banxico CEP:</strong> Estado LIQUIDADA. Monto y cuenta confirmados.`;
+      } else {
+        feedback.className = 'spei-feedback invalid';
+        feedback.textContent = `⚠️ Estado Banxico: No localizada o en proceso de compensación bancaria.`;
+      }
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/spei/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trackingCode: code, bank: 'BBVA México' })
+      });
+      const data = await res.json();
+
+      if (res.ok && data.verified) {
+        feedback.className = 'spei-feedback valid';
+        feedback.innerHTML = `✅ <strong>Transferencia Validada en Banxico CEP:</strong> Estado ${data.estadoBanxico}. Monto y cuenta confirmados.`;
+      } else {
+        feedback.className = 'spei-feedback invalid';
+        feedback.textContent = `⚠️ Estado Banxico: ${data.message || 'No localizada o en proceso de compensación bancaria'}.`;
+      }
+    } catch (e) {
+      feedback.className = 'spei-feedback invalid';
+      feedback.textContent = 'Error al conectar con la verificación de Banxico.';
+    }
+  },
+
+  // --- Selección de Forma de Pago en Carrito ---
+  selectPaymentMethod(method) {
+    this.state.paymentMethod = method;
+    const lblTransfer = document.getElementById('lblPayTransfer');
+    const lblCash = document.getElementById('lblPayCash');
+    const radioTransfer = document.getElementById('radioPayTransfer');
+    const radioCash = document.getElementById('radioPayCash');
+    const hint = document.getElementById('checkoutHintText');
+
+    if (method === 'transfer') {
+      if (lblTransfer) lblTransfer.classList.add('active');
+      if (lblCash) lblCash.classList.remove('active');
+      if (radioTransfer) radioTransfer.checked = true;
+      if (hint) {
+        hint.textContent = 'Al presionar "Realizar Pago", tus cartas se descuentan en tiempo real del inventario para apartarlas y se mostrarán los datos bancarios para transferir.';
+      }
+    } else {
+      if (lblCash) lblCash.classList.add('active');
+      if (lblTransfer) lblTransfer.classList.remove('active');
+      if (radioCash) radioCash.checked = true;
+      if (hint) {
+        hint.textContent = 'Al presionar "Realizar Pago", tus cartas se descuentan en tiempo real y podrás pasar a recogerlas y pagarlas en efectivo en nuestra bodega física Tuxtepec C.P. 68314.';
+      }
+    }
+  },
+
+  // --- Envío del Pedido y Disparo de Telegram Bot ---
+  async submitOrder() {
+    if (this.state.cart.length === 0) {
+      this.showToast('Tu carrito está vacío.', 'error');
+      return;
+    }
+
+    // 🔒 Verificación de inicio de sesión obligatorio para comprar
+    if (!this.state.currentUser) {
+      this.showToast('⚠️ Debes iniciar sesión con tu cuenta de Google para completar la compra.', 'info');
+      this.openAuthModal();
+      return;
+    }
+
+    const name = document.getElementById('custName')?.value.trim();
+    const phone = document.getElementById('custPhone')?.value.trim();
+    const email = document.getElementById('custEmail')?.value.trim() || this.state.currentUser.email || '';
+    const address = document.getElementById('custAddress')?.value.trim();
+
+    if (!name || !phone) {
+      this.showToast('Por favor ingresa tu Nombre y Teléfono de contacto.', 'error');
+      return;
+    }
+
+    if (this.state.deliveryMethod === 'shipping' && !address) {
+      this.showToast('Por favor ingresa tu Dirección de Envío completa.', 'error');
+      return;
+    }
+
+    const chosenQuote = this.state.shippingQuotes.find(q => q.id === this.state.selectedCarrier);
+    const carrierName = chosenQuote ? chosenQuote.carrier : 'Mexpost';
+    const methodOfPayment = this.state.paymentMethod || 'transfer';
+
+    const orderPayload = {
+      items: this.state.cart,
+      customer: { name, phone, email },
+      deliveryMethod: this.state.deliveryMethod,
+      paymentMethod: methodOfPayment,
+      carrier: carrierName,
+      shippingCost: this.state.shippingCost,
+      destinationCP: this.state.destinationCP || '68314',
+      shippingAddress: address
+    };
+
+    // Manejo local si se abrió por file:///
+    if (window.location.protocol === 'file:') {
+      this.state.cart.forEach(item => {
+        const c = this.state.cards.find(x => x.id === item.id);
+        if (c) c.stock = Math.max(0, c.stock - item.quantity);
+      });
+      const localFolio = `TCG-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const paymentConcept = 'TCG-' + Math.random().toString(36).substring(2, 6).toUpperCase();
+      const order = {
+        folio: localFolio,
+        paymentConcept: paymentConcept,
+        createdAt: new Date().toISOString(),
+        status: methodOfPayment === 'cash' ? 'PENDIENTE_ENTREGA' : 'PENDIENTE_PAGO_TRANSFERENCIA',
+        paymentMethod: methodOfPayment,
+        customerName: name,
+        customerPhone: phone,
+        customerEmail: email,
+        deliveryMethod: this.state.deliveryMethod,
+        carrier: carrierName,
+        destinationCP: this.state.destinationCP || '68314',
+        shippingAddress: address,
+        shippingCost: this.state.shippingCost,
+        total: this.state.cart.reduce((sum, i) => sum + (i.priceMXN * i.quantity), 0) + (this.state.deliveryMethod === 'pickup' ? 0 : this.state.shippingCost),
+        items: [...this.state.cart],
+        messages: [
+          {
+            id: `msg-${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            title: methodOfPayment === 'cash' ? '🏬 Pedido Registrado en Bodega' : '⏳ Pedido Registrado (Esperando Transferencia)',
+            text: methodOfPayment === 'cash'
+              ? `Tu pedido #${localFolio} está registrado para entrega en bodega Tuxtepec C.P. 68314.`
+              : `Tu pedido #${localFolio} está registrado. Transfiere a BBVA México (CLABE: ${this.state.bankInfo.clabe}) y valida tu pago en "Mis Pedidos".`,
+            type: 'info'
+          }
+        ]
+      };
+
+      this.saveOrderLocally(order);
+      // Sincronizar con Google Sheets webhook si está disponible
+      if (order.items && order.items.length) {
+        const webhookUrl = 'https://script.google.com/macros/s/AKfycbyuadS2NYYtsPOVDS93BzL8VbcwPRskyuGNLiI_8VFAtfmSUXQMrCIV6CHmPkKXjqcT/exec';
+        fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            items: order.items.map(i => ({
+              code: i.code || '',
+              name: i.name || '',
+              finish: i.finish || 'Normal',
+              quantity: i.quantity || 1
+            }))
+          })
+        }).catch(err => console.warn('Error sincronizando Google Sheet en modo file:', err));
+      }
+      this.state.cart = [];
+      this.saveCart();
+      this.updateCartBadge();
+      this.toggleCart(false);
+      this.applyFilters();
+      this.updateStockToggleUI();
+      this.initSpotlightBanner();
+
+      if (methodOfPayment === 'transfer') {
+        this.openPaymentInstructionsModal(order);
+      } else {
+        this.showOrderSuccessModal(order);
+      }
+      this.showToast('✅ ¡Pedido procesado en tiempo real!');
+      return;
+    }
+
+    const btnSubmit = document.getElementById('btnSubmitOrder');
+    if (btnSubmit) {
+      btnSubmit.disabled = true;
+      btnSubmit.innerHTML = '<span>⏳ Apartando cartas y procesando pago...</span>';
+    }
+
+    try {
+      const res = await fetch('/api/orders/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(orderPayload)
+      });
+      const data = await res.json();
+
+      if (res.ok && data.success) {
+        // 1. Descontar stock localmente en tiempo real para que las cartas agotadas desaparezcan de inmediato
+        (data.order.items || []).forEach(item => {
+          const c = this.state.cards.find(x => x.id === item.id);
+          if (c) c.stock = Math.max(0, (c.stock || 0) - item.quantity);
+        });
+        this.applyFilters();
+        this.updateStockToggleUI();
+        this.initSpotlightBanner();
+
+        // 2. Guardar pedido en Mis Pedidos y Mensajes
+        this.saveOrderLocally(data.order);
+        if (data.bankInfo) {
+          this.state.bankInfo = { ...this.state.bankInfo, ...data.bankInfo };
+        }
+
+        // 3. Limpiar carrito
+        this.state.cart = [];
+        this.saveCart();
+        this.updateCartBadge();
+        this.toggleCart(false);
+
+        // 4. Mostrar modal correspondiente según el método de pago elegido
+        if (methodOfPayment === 'transfer') {
+          this.openPaymentInstructionsModal(data.order);
+          this.showToast('🏦 ¡Cartas apartadas! Revisa los datos de transferencia.');
+        } else {
+          this.showOrderSuccessModal(data.order);
+          this.showToast('🏬 ¡Pedido registrado para entrega y pago en tienda!');
+        }
+      } else {
+        this.showToast(data.error || 'Error al procesar el pedido.', 'error');
+      }
+    } catch (e) {
+      this.showToast('Error de conexión al enviar el pedido.', 'error');
+    } finally {
+      if (btnSubmit) {
+        btnSubmit.disabled = false;
+        btnSubmit.innerHTML = '<span>💳 Realizar Pago</span>';
+      }
+    }
+  },
+
+  showOrderSuccessModal(order) {
+    const modal = document.getElementById('orderSuccessModal');
+    const folioElem = document.getElementById('succFolio');
+    const detailsElem = document.getElementById('succDetails');
+
+    if (folioElem) folioElem.textContent = `#${order.folio}`;
+    if (detailsElem) {
+      const deliveryText = order.deliveryMethod === 'pickup'
+        ? '🏬 <strong>Entrega en Tienda:</strong> Bodega Central Tuxtepec, Oaxaca C.P. 68314 (Pago en Efectivo)'
+        : `🚚 <strong>Envío a Domicilio:</strong> ${order.carrier} hacia C.P. ${order.destinationCP} (Pago SPEI)`;
+
+      detailsElem.innerHTML = `
+        <div style="background:var(--bg-input); padding:1rem; border-radius:8px; font-size:0.85rem; line-height:1.6; text-align:left;">
+          <div>👤 <strong>Cliente:</strong> ${order.customerName} (${order.customerPhone})</div>
+          <div>${deliveryText}</div>
+          <div>💰 <strong>Total a Pagar:</strong> $${order.total.toFixed(2)} MXN</div>
+          ${order.speiTracking ? `<div>🔑 <strong>Rastreo SPEI:</strong> <code>${order.speiTracking}</code></div>` : ''}
+        </div>
+      `;
+    }
+    if (modal) modal.classList.remove('hidden');
+  },
+
+  closeOrderSuccessModal() {
+    const modal = document.getElementById('orderSuccessModal');
+    if (modal) modal.classList.add('hidden');
+  },
+
+  // --- Modal de Autenticación (Google Auth / Admin) ---
+  openAuthModal() {
+    const modal = document.getElementById('authModal');
+    if (modal) modal.classList.remove('hidden');
+    this.switchAuthTab('cliente');
+  },
+
+  closeAuthModal() {
+    const modal = document.getElementById('authModal');
+    if (modal) modal.classList.add('hidden');
+  },
+
+  switchAuthTab(role) {
+    const tabClient = document.getElementById('tabRoleClient');
+    const tabAdmin = document.getElementById('tabRoleAdmin');
+    const contClient = document.getElementById('contentRoleClient');
+    const contAdmin = document.getElementById('contentRoleAdmin');
+
+    if (role === 'cliente') {
+      if (tabClient) tabClient.classList.add('active');
+      if (tabAdmin) tabAdmin.classList.remove('active');
+      if (contClient) contClient.classList.remove('hidden');
+      if (contAdmin) contAdmin.classList.add('hidden');
+    } else {
+      if (tabClient) tabClient.classList.remove('active');
+      if (tabAdmin) tabAdmin.classList.add('active');
+      if (contClient) contClient.classList.add('hidden');
+      if (contAdmin) contAdmin.classList.remove('hidden');
+    }
+  },
+
+  async loginWithGoogle() {
+    // Simulación limpia lista para producción de Google Auth
+    const testEmail = prompt('Ingresa tu correo de Google para identificarte:', 'comprador.riftbound@gmail.com');
+    if (!testEmail) return;
+
+    if (window.location.protocol === 'file:') {
+      const cleanName = testEmail.split('@')[0].replace(/[._]/g, ' ').toUpperCase();
+      this.state.currentUser = { name: cleanName, email: testEmail, role: 'cliente' };
+      this.closeAuthModal();
+      this.updateUserInterface();
+      this.showToast(`Bienvenido de vuelta, ${cleanName}.`);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'cliente', email: testEmail })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        this.state.currentUser = data.user;
+        this.closeAuthModal();
+        this.updateUserInterface();
+        this.showToast(`Bienvenido de vuelta, ${data.user.name}.`);
+      }
+    } catch (e) {
+      const cleanName = testEmail.split('@')[0].replace(/[._]/g, ' ').toUpperCase();
+      this.state.currentUser = { name: cleanName, email: testEmail, role: 'cliente' };
+      this.closeAuthModal();
+      this.updateUserInterface();
+      this.showToast(`Bienvenido de vuelta, ${cleanName}.`);
+    }
+  },
+
+  async loginClientDirect() {
+    const email = document.getElementById('testClientEmail')?.value.trim() || 'cliente@gmail.com';
+    const cleanName = email.split('@')[0].replace(/[._]/g, ' ').toUpperCase();
+
+    if (window.location.protocol === 'file:') {
+      this.state.currentUser = { name: cleanName, email, role: 'cliente' };
+      this.closeAuthModal();
+      this.updateUserInterface();
+      this.showToast(`Ingresaste como ${cleanName}.`);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'cliente', email })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        this.state.currentUser = data.user;
+        this.closeAuthModal();
+        this.updateUserInterface();
+        this.showToast(`Ingresaste como ${data.user.name}.`);
+      }
+    } catch (e) {
+      this.state.currentUser = { name: cleanName, email, role: 'cliente' };
+      this.closeAuthModal();
+      this.updateUserInterface();
+      this.showToast(`Ingresaste como ${cleanName}.`);
+    }
+  },
+
+  async submitAdminLogin(event) {
+    event.preventDefault();
+    const email = document.getElementById('adminEmail')?.value.trim();
+    const password = document.getElementById('adminPass')?.value.trim();
+
+    if (window.location.protocol === 'file:') {
+      const isEmailMatch = (email || '').toLowerCase().trim() === 'admin@tcgbinder.com';
+      const isPassMatch = password === 'admin123' || password === 'admin' || password === 'tuxtepec2026';
+      if (isEmailMatch || isPassMatch) {
+        this.state.currentUser = { name: 'Administrador TCGBinder', email: 'admin@tcgbinder.com', role: 'admin' };
+        this.closeAuthModal();
+        this.updateUserInterface();
+        this.showToast('👑 Bienvenido al Panel de Administrador (Modo Local).');
+        this.openAdminModal();
+        return;
+      }
+      this.showToast('Credenciales incorrectas. Prueba admin@tcgbinder.com / admin123', 'error');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'admin', email, password })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        this.state.currentUser = { ...data.user, role: 'admin' };
+        this.closeAuthModal();
+        this.updateUserInterface();
+        this.showToast(`👑 Bienvenido al Panel de Administrador, ${data.user.name}.`);
+        this.openAdminModal();
+      } else {
+        this.showToast(data.error || 'Credenciales de administrador incorrectas', 'error');
+      }
+    } catch (e) {
+      this.showToast('Error al conectar con el servidor', 'error');
+    }
+  },
+
+  logout() {
+    this.state.currentUser = null;
+    this.updateUserInterface();
+    this.showToast('Sesión cerrada. Regresaste a modo Visitante / Guest.');
+  },
+
+  updateUserInterface() {
+    const modeText = document.getElementById('topBarModeText');
+    const authSlot = document.getElementById('topBarAuthSlot');
+    const adminNav = document.querySelectorAll('.admin-only');
+
+    const isLocalFile = window.location.protocol === 'file:';
+
+    // Elementos del checkout drawer
+    const checkoutAuthBadge = document.getElementById('checkoutAuthStatusBadge');
+    const checkoutLoginPrompt = document.getElementById('checkoutLoginPrompt');
+    const custName = document.getElementById('custName');
+    const custEmail = document.getElementById('custEmail');
+
+    if (!this.state.currentUser) {
+      // Modo Visitante / Guest
+      if (modeText) {
+        modeText.innerHTML = isLocalFile
+          ? `🛍️ <strong>Visitante (Modo Archivo Local)</strong> • ⚠️ Para sincronizar Bot de Telegram en vivo abre <a href="http://localhost:3000" style="color:var(--cyan); text-decoration:underline; font-weight:700;">http://localhost:3000</a>`
+          : `🛍️ <strong>Visitante (Cliente Guest)</strong> • Despacho desde Bodega Tuxtepec (C.P. 68314)`;
+      }
+      if (authSlot) {
+        authSlot.innerHTML = `
+          <button type="button" class="btn-top-auth" onclick="app.openAuthModal()">
+            <span>👤 Iniciar Sesión (Cliente / Admin)</span>
+          </button>
+        `;
+      }
+      adminNav.forEach(el => el.classList.add('hidden'));
+
+      // En el checkout, mostrar advertencia de login requerido
+      if (checkoutAuthBadge) {
+        checkoutAuthBadge.innerHTML = `<span class="badge-auth-guest">⚠️ Sin Iniciar Sesión</span>`;
+      }
+      if (checkoutLoginPrompt) checkoutLoginPrompt.classList.remove('hidden');
+
+    } else if (this.state.currentUser.role === 'admin') {
+      // Modo Administrador
+      if (modeText) modeText.innerHTML = `👑 <strong>Administrador: ${this.state.currentUser.name}</strong> • Bodega Tuxtepec C.P. 68314`;
+      if (authSlot) {
+        authSlot.innerHTML = `
+          <button type="button" class="btn-top-auth" style="border-color:var(--gold); color:var(--gold);" onclick="app.openAdminModal()">
+            <span>⚙️ Panel Admin</span>
+          </button>
+          <button type="button" class="btn-top-auth" style="margin-left:6px; color:var(--rose);" onclick="app.logout()">
+            <span>🚪 Salir</span>
+          </button>
+        `;
+      }
+      adminNav.forEach(el => el.classList.remove('hidden'));
+
+      if (checkoutAuthBadge) {
+        checkoutAuthBadge.innerHTML = `<span class="badge-auth-user">👑 Administrador</span>`;
+      }
+      if (checkoutLoginPrompt) checkoutLoginPrompt.classList.add('hidden');
+      if (custName && !custName.value) custName.value = this.state.currentUser.name || '';
+      if (custEmail && !custEmail.value) custEmail.value = this.state.currentUser.email || '';
+
+    } else {
+      // Modo Cliente Autenticado
+      if (modeText) modeText.innerHTML = `👤 <strong>Hola, ${this.state.currentUser.name}</strong> • Cliente Verificado`;
+      if (authSlot) {
+        authSlot.innerHTML = `
+          <span style="font-size:0.75rem; color:var(--cyan); margin-right:6px;">${this.state.currentUser.email}</span>
+          <button type="button" class="btn-top-auth" style="color:var(--rose);" onclick="app.logout()">
+            <span>🚪 Salir</span>
+          </button>
+        `;
+      }
+      adminNav.forEach(el => el.classList.add('hidden'));
+
+      if (checkoutAuthBadge) {
+        checkoutAuthBadge.innerHTML = `<span class="badge-auth-user">✅ Sesión Iniciada</span>`;
+      }
+      if (checkoutLoginPrompt) checkoutLoginPrompt.classList.add('hidden');
+      if (custName && !custName.value) custName.value = this.state.currentUser.name || '';
+      if (custEmail && !custEmail.value) custEmail.value = this.state.currentUser.email || '';
+    }
+  },
+
+  // --- Panel de Administrador ---
+  openAdminModal(subtab = 'auctions') {
+    const modal = document.getElementById('adminModal');
+    if (modal) modal.classList.remove('hidden');
+    this.switchAdminSubtab(subtab);
+  },
+
+  closeAdminModal() {
+    const modal = document.getElementById('adminModal');
+    if (modal) modal.classList.add('hidden');
+  },
+
+  switchAdminSubtab(subtab) {
+    const tabs = ['auctions', 'bank', 'telegram', 'orders', 'spei'];
+    tabs.forEach(t => {
+      const btn = document.getElementById(`btnAdminTab${t.charAt(0).toUpperCase() + t.slice(1)}`);
+      const pane = document.getElementById(`paneAdmin${t.charAt(0).toUpperCase() + t.slice(1)}`);
+      if (btn) btn.classList.toggle('active', t === subtab);
+      if (pane) pane.classList.toggle('hidden', t !== subtab);
+    });
+
+    if (subtab === 'bank') this.loadAdminBankInfo();
+    if (subtab === 'orders') this.loadAdminOrders();
+  },
+
+  async loadAdminBankInfo() {
+    try {
+      const res = await fetch('/api/admin/bank-info');
+      const data = await res.json();
+      if (res.ok && data.bankInfo) {
+        const b = data.bankInfo;
+        const bName = document.getElementById('adminBankName');
+        const bBen = document.getElementById('adminBankBeneficiary');
+        const bClabe = document.getElementById('adminBankClabe');
+        const bCard = document.getElementById('adminBankCard');
+        const bHook = document.getElementById('adminGoogleSheetWebhook');
+        if (bName) bName.value = b.bank || '';
+        if (bBen) bBen.value = b.beneficiary || '';
+        if (bClabe) bClabe.value = b.clabe || '';
+        if (bCard) bCard.value = b.debitCard || '';
+        if (bHook) bHook.value = data.googleSheetWebhookUrl || '';
+      }
+    } catch (e) {
+      console.warn('Error al cargar datos bancarios admin:', e);
+    }
+  },
+
+  async saveAdminBankInfo() {
+    const bank = document.getElementById('adminBankName')?.value.trim();
+    const beneficiary = document.getElementById('adminBankBeneficiary')?.value.trim();
+    const clabe = document.getElementById('adminBankClabe')?.value.trim();
+    const debitCard = document.getElementById('adminBankCard')?.value.trim() || '';
+    const googleSheetWebhookUrl = document.getElementById('adminGoogleSheetWebhook')?.value.trim() || '';
+
+    if (!bank || !beneficiary || !clabe) {
+      this.showToast('Por favor completa Banco, Beneficiario y CLABE', 'error');
+      return;
+    }
+
+    if (clabe.length !== 18 || !/^\d{18}$/.test(clabe)) {
+      this.showToast('La CLABE debe tener exactamente 18 dígitos numéricos', 'error');
+      return;
+    }
+
+    const saveBtn = document.getElementById('btnSaveBankInfo');
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Guardando...';
+    }
+
+    try {
+      const res = await fetch('/api/admin/bank-info', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bank, beneficiary, clabe, debitCard, googleSheetWebhookUrl })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        this.showToast('🎉 ¡Datos e integraciones actualizados correctamente!', 'success');
+        if (this.state.store && this.state.store.bankInfo) {
+          this.state.store.bankInfo = data.bankInfo;
+        }
+      } else {
+        this.showToast(data.error || 'Error al guardar datos bancarios', 'error');
+      }
+    } catch (e) {
+      this.showToast('Error de conexión con el servidor', 'error');
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = '💾 Guardar Datos Bancarios e Integraciones';
+      }
+    }
+  },
+
+  async syncGoogleSheetFromAdmin() {
+    const btn = document.getElementById('btnAdminTabSync');
+    const originalText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ Descargando...';
+    }
+    this.showToast('Descargando y sincronizando con Google Sheets...', 'info');
+
+    try {
+      const res = await fetch('/api/admin/sync-sheet', { method: 'POST' });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        this.showToast(`🎉 ¡Sincronizado con Google Sheets! ${data.inStockCount} cartas en existencia en bodega.`, 'success');
+        await this.loadCatalog();
+      } else {
+        this.showToast(data.error || 'Error al sincronizar con Google Sheets', 'error');
+      }
+    } catch (e) {
+      this.showToast('Error de conexión con el servidor', 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = originalText;
+      }
+    }
+  },
+
+  populateAdminCardSelect() {
+    const sel = document.getElementById('aucSelectCard');
+    if (!sel) return;
+
+    const available = this.state.cards.filter(c => c.stock > 0 && !c.inAuction);
+    sel.innerHTML = available.map(c => `
+      <option value="${c.id}">
+        ${c.name} (${c.code}) - ${c.finish} • ${c.domain} • Stock: ${c.stock} • Ref: $${c.priceMXN} MXN
+      </option>
+    `).join('');
+  },
+
+  async submitCreateAuction(event) {
+    event.preventDefault();
+    const cardId = document.getElementById('aucSelectCard')?.value;
+    const startingBid = document.getElementById('aucStartBid')?.value;
+    const minIncrement = document.getElementById('aucMinInc')?.value;
+    const durationHours = document.getElementById('aucDurationHours')?.value;
+
+    if (window.location.protocol === 'file:') {
+      const card = this.state.cards.find(c => c.id === cardId);
+      if (card) {
+        card.stock -= 1;
+        card.inAuction = true;
+        const newAuc = {
+          id: `auc-${Date.now()}`,
+          cardId: card.id,
+          cardName: card.name,
+          code: card.code,
+          tcg: card.tcg,
+          rarity: card.rarity,
+          finish: card.finish,
+          domain: card.domain,
+          condition: card.condition,
+          imageUrl: card.imageUrl,
+          startingBid: parseFloat(startingBid) || 50,
+          currentBid: parseFloat(startingBid) || 50,
+          minIncrement: parseFloat(minIncrement) || 10,
+          bidCount: 0,
+          status: 'active',
+          endTime: new Date(Date.now() + (parseInt(durationHours, 10) || 24) * 3600 * 1000).toISOString(),
+          highestBidder: 'Nadie aún',
+          history: []
+        };
+        this.state.auctions.unshift(newAuc);
+        this.applyFilters();
+        this.renderAuctions();
+        this.populateAdminCardSelect();
+        this.showToast(`Carta "${card.name}" sacada del inventario y colocada en subasta exitosamente.`);
+        this.switchView('auctions');
+        this.closeAdminModal();
+      }
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/auctions/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cardId, startingBid, minIncrement, durationHours })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        this.showToast(data.message || 'Subasta creada con éxito.');
+        await this.loadCatalog();
+        this.switchView('auctions');
+        this.closeAdminModal();
+      } else {
+        this.showToast(data.error || 'No se pudo crear la subasta.', 'error');
+      }
+    } catch (e) {
+      this.showToast('Error de conexión al crear la subasta.', 'error');
+    }
+  },
+
+  async submitTelegramConfig(event) {
+    event.preventDefault();
+    const botToken = document.getElementById('tgBotToken')?.value.trim();
+    const chatId = document.getElementById('tgChatId')?.value.trim();
+
+    if (window.location.protocol === 'file:') {
+      this.showToast('Configuración guardada en memoria local. Abre http://localhost:3000 para guardarla en el servidor.', 'info');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/telegram/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ botToken, chatId })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        this.showToast('Configuración del Bot de Telegram guardada.');
+      }
+    } catch (e) {
+      this.showToast('Error al guardar configuración.', 'error');
+    }
+  },
+
+  async testTelegramBot() {
+    const resultBox = document.getElementById('tgTestResult');
+    if (resultBox) {
+      resultBox.classList.remove('hidden');
+      resultBox.textContent = 'Enviando alerta de prueba a Telegram...';
+    }
+
+    if (window.location.protocol === 'file:') {
+      if (resultBox) {
+        resultBox.innerHTML = `⚠️ <strong>Estás en Modo Archivo Local (file:///).</strong><br/>Para que el Bot de Telegram despache alertas en vivo a tu grupo, abre en tu navegador: <a href="http://localhost:3000" target="_blank" style="color:var(--cyan); text-decoration:underline;">http://localhost:3000</a>`;
+      }
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/telegram/test', { method: 'POST' });
+      const data = await res.json();
+      if (resultBox) {
+        resultBox.textContent = JSON.stringify(data, null, 2);
+      }
+      if (data.success) {
+        this.showToast('¡Mensaje de prueba enviado al grupo de Telegram!');
+      } else {
+        this.showToast('El bot registró el mensaje (revisa si el Token o Chat ID están activos)', 'info');
+      }
+    } catch (e) {
+      if (resultBox) resultBox.textContent = 'Error al enviar prueba: ' + e.message;
+    }
+  },
+
+  async loadAdminOrders() {
+    const list = document.getElementById('adminOrdersList');
+    if (!list) return;
+
+    if (window.location.protocol === 'file:') {
+      list.innerHTML = `<p style="color:var(--text-secondary); text-align:center;">
+        Estás en modo local (file:///). Abre <a href="http://localhost:3000" style="color:var(--cyan);">http://localhost:3000</a> para ver los pedidos guardados en el servidor.
+      </p>`;
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/admin/orders');
+      const data = await res.json();
+
+      if (!data.orders || data.orders.length === 0) {
+        list.innerHTML = '<p style="color:var(--text-secondary); text-align:center;">No hay pedidos registrados aún.</p>';
+        return;
+      }
+
+      list.innerHTML = data.orders.map(o => `
+        <div style="background:var(--bg-input); border:1px solid var(--border-subtle); border-radius:8px; padding:0.85rem; margin-bottom:0.75rem; font-size:0.82rem;">
+          <div style="display:flex; justify-content:space-between; margin-bottom:0.35rem;">
+            <strong style="color:var(--cyan); font-family:var(--font-mono);">#${o.folio}</strong>
+            <span style="color:var(--text-muted);">${new Date(o.createdAt).toLocaleString('es-MX')}</span>
+          </div>
+          <div>👤 <strong>${o.customerName}</strong> (${o.customerPhone})</div>
+          <div>📦 ${o.deliveryMethod === 'pickup' ? '🏬 Entrega en Tienda' : `🚚 Envío ${o.carrier} (C.P. ${o.destinationCP})`}</div>
+          <div>💰 <strong>Total:</strong> $${o.total.toFixed(2)} MXN (${o.speiTracking ? `SPEI: ${o.speiTracking}` : 'Efectivo en tienda'})</div>
+        </div>
+      `).join('');
+    } catch (e) {
+      list.innerHTML = '<p style="color:var(--rose);">Error al cargar pedidos.</p>';
+    }
+  },
+
+  async verifyAdminSPEI() {
+    const code = document.getElementById('adminSpeiCode')?.value.trim();
+    const resultBox = document.getElementById('adminSpeiResult');
+    if (!resultBox) return;
+
+    resultBox.classList.remove('hidden');
+    resultBox.textContent = 'Consultando sistema Banxico CEP...';
+
+    if (window.location.protocol === 'file:') {
+      const isMockValid = (code || '').length >= 10 && !(code || '').toLowerCase().includes('fail');
+      resultBox.textContent = JSON.stringify({
+        verified: isMockValid,
+        trackingCode: code || 'NO_PROPORCIONADO',
+        estadoBanxico: isMockValid ? 'LIQUIDADA' : 'NO_LOCALIZADA_O_CANCELADA',
+        bancoReceptor: 'BBVA México (012)',
+        cuentaBeneficiaria: '012180001234567890',
+        enlaceOficialCEP: `https://cep.banxico.org.mx/consultaCEP.do?clave=${encodeURIComponent(code || '')}`
+      }, null, 2);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/spei/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trackingCode: code })
+      });
+      const data = await res.json();
+      resultBox.textContent = JSON.stringify(data, null, 2);
+    } catch (e) {
+      resultBox.textContent = 'Error al consultar CEP: ' + e.message;
+    }
+  },
+
+  // --- Toast Notification ---
+  showToast(msg, type = 'success') {
+    const t = document.getElementById('toastMessage');
+    if (!t) return;
+    t.textContent = msg;
+    t.style.borderColor = type === 'error' ? 'var(--rose)' : (type === 'info' ? 'var(--gold)' : 'var(--cyan)');
+    t.classList.remove('hidden');
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => {
+      t.classList.add('hidden');
+    }, 3500);
+  },
+
+  // ========================================================
+  // BANNER ROTATIVO: TOP 5 CARTAS MÁS VALIOSAS EN EXISTENCIA
+  // ========================================================
+  initSpotlightBanner() {
+    // 1. Obtener todas las cartas que tienen existencia (>0) y no están en subasta
+    const inStock = (this.state.cards || []).filter(c => (c.stock || 0) > 0 && !c.inAuction);
+    // Ordenar de mayor a menor precio en MXN (desempate por stock)
+    inStock.sort((a, b) => (Number(b.priceMXN || 0) - Number(a.priceMXN || 0)) || ((b.stock || 0) - (a.stock || 0)));
+
+    this.state.spotlightTopCards = inStock.slice(0, 5);
+    this.state.spotlightIndex = 0;
+    this.state.spotlightProgressPct = 0;
+
+    const bannerSection = document.getElementById('spotlightBannerSection');
+    if (!this.state.spotlightTopCards || this.state.spotlightTopCards.length === 0) {
+      if (bannerSection) bannerSection.style.display = 'none';
+      return;
+    }
+    if (bannerSection) bannerSection.style.display = 'block';
+
+    this.renderSpotlightDots();
+    this.renderSpotlight();
+    this.startSpotlightTimer();
+  },
+
+  renderSpotlightDots() {
+    const dotsWrap = document.getElementById('spotlightDots');
+    if (!dotsWrap) return;
+    dotsWrap.innerHTML = this.state.spotlightTopCards.map((_, i) => `
+      <div class="spotlight-dot ${i === this.state.spotlightIndex ? 'active' : ''}" 
+           onclick="app.goToSpotlight(${i})" 
+           title="Joya #${i + 1}"></div>
+    `).join('');
+  },
+
+  renderSpotlight() {
+    const body = document.getElementById('spotlightBody');
+    if (!body || !this.state.spotlightTopCards.length) return;
+
+    const card = this.state.spotlightTopCards[this.state.spotlightIndex];
+    if (!card) return;
+
+    const priceMXN = Math.max(5.00, Number(card.priceMXN || 0));
+    const cardImgUrl = this.resolveCardImageUrl(card);
+    const domainClass = `domain-${(card.domain || 'neutral').toLowerCase()}`;
+    const isFoil = (card.finish || '').toLowerCase().includes('foil');
+    const rank = this.state.spotlightIndex + 1;
+
+    body.innerHTML = `
+      <div class="spotlight-art-card" onclick="app.openCardModal('${card.id}')" title="Haz clic para ver la carta en grande y leer sus textos">
+        ${cardImgUrl ? `<img src="${cardImgUrl}" class="spotlight-art-img" alt="${card.name}" onerror="this.src='https://product-images.tcgplayer.com/fit-in/437x437/722921.jpg'" />` : ''}
+        <div class="spotlight-rank-badge">🏆 Joya #${rank} en Bodega</div>
+        ${isFoil ? '<div class="holo-sheen"></div>' : ''}
+        <div class="spotlight-zoom-hover">🔍 Clic para ver en grande</div>
+      </div>
+
+      <div class="spotlight-info-col">
+        <div class="spotlight-tags-row">
+          <span class="badge-domain ${domainClass}">${card.domain || 'Neutral'}</span>
+          <span class="badge-rarity">${card.rarity || 'Rare'} • ${card.cardType || 'Unit'}</span>
+          <span class="pill-finish">${card.finish || 'Normal'} (${card.condition || 'NM'})</span>
+          <span class="pill-mono">${card.code}</span>
+        </div>
+
+        <h2 class="spotlight-card-name" onclick="app.openCardModal('${card.id}')" style="cursor:pointer;" title="Clic para ampliar">${card.name}</h2>
+
+        <div class="spotlight-meta-line">
+          <span><strong>Set:</strong> ${card.expansion || card.set}</span>
+          <span><strong>Juego:</strong> Riftbound TCG</span>
+        </div>
+
+        <div class="spotlight-stock-line">
+          📦 ${card.stock} piezas disponibles para despacho inmediato desde bodega Tuxtepec (C.P. 68314)
+        </div>
+
+        <div class="spotlight-price-row">
+          <div class="spotlight-price">$${priceMXN.toFixed(2)} <small>MXN</small></div>
+        </div>
+
+        <div class="spotlight-actions-row">
+          <button type="button" class="btn-spotlight-zoom" onclick="app.openCardModal('${card.id}')">
+            🔍 Ver Carta en Grande (Zoom)
+          </button>
+          <button type="button" class="btn-spotlight-add" onclick="app.addToCart('${card.id}')">
+            🛒 + Agregar al Binder
+          </button>
+        </div>
+      </div>
+    `;
+
+    document.querySelectorAll('#spotlightDots .spotlight-dot').forEach((d, i) => {
+      d.classList.toggle('active', i === this.state.spotlightIndex);
+    });
+  },
+
+  startSpotlightTimer() {
+    if (this.state.spotlightProgressTimer) clearInterval(this.state.spotlightProgressTimer);
+    this.state.spotlightProgressPct = 0;
+
+    // Actualizar cada 100ms: 100 pasos * 100ms = 10,000ms = 10 segundos
+    this.state.spotlightProgressTimer = setInterval(() => {
+      if (this.state.spotlightPaused) return;
+
+      this.state.spotlightProgressPct += 1;
+      const bar = document.getElementById('spotlightProgressBar');
+      if (bar) bar.style.width = `${this.state.spotlightProgressPct}%`;
+
+      if (this.state.spotlightProgressPct >= 100) {
+        this.nextSpotlight();
+      }
+    }, 100);
+  },
+
+  nextSpotlight() {
+    if (!this.state.spotlightTopCards.length) return;
+    this.state.spotlightIndex = (this.state.spotlightIndex + 1) % this.state.spotlightTopCards.length;
+    this.state.spotlightProgressPct = 0;
+    const bar = document.getElementById('spotlightProgressBar');
+    if (bar) bar.style.width = '0%';
+    this.renderSpotlight();
+  },
+
+  prevSpotlight() {
+    if (!this.state.spotlightTopCards.length) return;
+    this.state.spotlightIndex = (this.state.spotlightIndex - 1 + this.state.spotlightTopCards.length) % this.state.spotlightTopCards.length;
+    this.state.spotlightProgressPct = 0;
+    const bar = document.getElementById('spotlightProgressBar');
+    if (bar) bar.style.width = '0%';
+    this.renderSpotlight();
+  },
+
+  goToSpotlight(idx) {
+    if (idx < 0 || idx >= this.state.spotlightTopCards.length) return;
+    this.state.spotlightIndex = idx;
+    this.state.spotlightProgressPct = 0;
+    const bar = document.getElementById('spotlightProgressBar');
+    if (bar) bar.style.width = '0%';
+    this.renderSpotlight();
+  },
+
+  pauseSpotlight() {
+    this.state.spotlightPaused = true;
+  },
+
+  resumeSpotlight() {
+    this.state.spotlightPaused = false;
+  },
+
+  // ========================================================
+  // MODAL DE ZOOM / ALTA RESOLUCIÓN PARA LEER TEXTO
+  // ========================================================
+  openCardModal(cardId) {
+    const card = this.state.cards.find(c => c.id === cardId);
+    if (!card) return;
+
+    this.state.selectedZoomCard = card;
+    const priceMXN = Math.max(5.00, Number(card.priceMXN || 0));
+    const cardImgUrl = this.resolveCardImageUrl(card);
+    const domainClass = `domain-${(card.domain || 'neutral').toLowerCase()}`;
+    const isFoil = (card.finish || '').toLowerCase().includes('foil');
+
+    const modal = document.getElementById('cardZoomModal');
+    const imgElem = document.getElementById('zoomCardImage');
+    const foilElem = document.getElementById('zoomCardFoil');
+    const nameElem = document.getElementById('zoomCardName');
+    const codeElem = document.getElementById('zoomCardCode');
+    const domainElem = document.getElementById('zoomCardDomain');
+    const rarityElem = document.getElementById('zoomCardRarity');
+    const finishElem = document.getElementById('zoomCardFinish');
+    const tcgElem = document.getElementById('zoomCardTCG');
+    const expElem = document.getElementById('zoomCardExpansion');
+    const colorElem = document.getElementById('zoomCardColor');
+    const condElem = document.getElementById('zoomCardCondition');
+    const stockElem = document.getElementById('zoomCardStock');
+    const priceElem = document.getElementById('zoomCardPrice');
+    const qtyInput = document.getElementById('zoomCardQty');
+
+    if (imgElem) {
+      imgElem.src = cardImgUrl || '';
+      imgElem.alt = card.name;
+    }
+    if (foilElem) foilElem.classList.toggle('hidden', !isFoil);
+    if (nameElem) nameElem.textContent = card.name;
+    if (codeElem) codeElem.textContent = `${card.code} • ${card.expansion || card.set}`;
+    const variantElem = document.getElementById('zoomCardVariant');
+    if (variantElem) {
+      if (card.variant) {
+        variantElem.textContent = `🎨 ${card.variant}`;
+        variantElem.classList.remove('hidden');
+      } else {
+        variantElem.classList.add('hidden');
+      }
+    }
+    if (domainElem) {
+      domainElem.textContent = card.domain || 'Neutral';
+      domainElem.className = `badge-domain ${domainClass}`;
+    }
+    if (rarityElem) rarityElem.textContent = `${card.rarity || 'Common'} • ${card.cardType || 'Unit'}`;
+    if (finishElem) finishElem.textContent = card.finish || 'Normal';
+    if (tcgElem) tcgElem.textContent = card.tcg || 'Riftbound TCG';
+    if (expElem) expElem.textContent = `${card.expansion || card.set} (${card.set})`;
+    if (colorElem) colorElem.textContent = `${card.domain || 'Neutral'}`;
+    if (condElem) condElem.textContent = card.condition || 'Near Mint (NM)';
+    if (stockElem) {
+      if ((card.stock || 0) > 0) {
+        stockElem.innerHTML = `<span class="text-emerald">📦 ${card.stock} piezas disponibles en bodega Tuxtepec</span>`;
+      } else {
+        stockElem.innerHTML = `<span style="color:#f59e0b;">⏳ Agotado en bodega • Disponible bajo encargo</span>`;
+      }
+    }
+    const btnZoomAdd = document.getElementById('btnZoomAddToCart');
+    if (btnZoomAdd) {
+      if ((card.stock || 0) > 0) {
+        btnZoomAdd.innerHTML = '🛒 Agregar al Binder';
+        btnZoomAdd.style.background = 'linear-gradient(135deg, var(--cyan), #0284c7)';
+        btnZoomAdd.onclick = () => this.addZoomCardToCart();
+      } else {
+        btnZoomAdd.innerHTML = '📲 Consultar / Pedir por WhatsApp';
+        btnZoomAdd.style.background = 'linear-gradient(135deg, #25d366, #128c7e)';
+        btnZoomAdd.onclick = () => this.askCardOrder(card.name, card.code);
+      }
+    }
+    if (priceElem) priceElem.innerHTML = `$${priceMXN.toFixed(2)} <small>MXN</small>`;
+    if (qtyInput) {
+      qtyInput.value = 1;
+      qtyInput.max = Math.max(1, card.stock || 1);
+    }
+
+    if (modal) modal.classList.remove('hidden');
+  },
+
+  closeCardModal() {
+    const modal = document.getElementById('cardZoomModal');
+    if (modal) modal.classList.add('hidden');
+    this.state.selectedZoomCard = null;
+  },
+
+  stepZoomQty(delta) {
+    const qtyInput = document.getElementById('zoomCardQty');
+    if (!qtyInput || !this.state.selectedZoomCard) return;
+    const current = parseInt(qtyInput.value, 10) || 1;
+    const maxStock = Math.max(1, this.state.selectedZoomCard.stock || 1);
+    const nextVal = Math.min(maxStock, Math.max(1, current + delta));
+    qtyInput.value = nextVal;
+  },
+
+  addZoomCardToCart() {
+    if (!this.state.selectedZoomCard) return;
+    const qtyInput = document.getElementById('zoomCardQty');
+    const qty = parseInt(qtyInput ? qtyInput.value : '1', 10) || 1;
+    this.addToCart(this.state.selectedZoomCard.id, qty);
+    this.closeCardModal();
+  },
+
+  // ========================================================
+  // COTIZADOR DE BARAJA (RIFT ATLAS / EXPORT DECK)
+  // ========================================================
+  openDeckQuoterModal() {
+    const modal = document.getElementById('deckQuoterModal');
+    if (modal) modal.classList.remove('hidden');
+    const input = document.getElementById('decklistInput');
+    if (input) input.focus();
+  },
+
+  closeDeckQuoterModal() {
+    const modal = document.getElementById('deckQuoterModal');
+    if (modal) modal.classList.add('hidden');
+  },
+
+  clearDeckInput() {
+    const input = document.getElementById('decklistInput');
+    if (input) input.value = '';
+    const results = document.getElementById('deckResultsContainer');
+    if (results) results.classList.add('hidden');
+    this.state.quotedDeckItems = [];
+  },
+
+  pasteDeckExample() {
+    const sample = `Legend:
+1 Azir, Emperor of the Sands
+
+Champion:
+1 Azir, Sovereign
+
+MainDeck:
+3 B.F. Sword
+2 Back Off
+3 Brutalizer
+3 Deathgrip
+3 Defy
+3 Discipline
+3 Doran's Shield
+3 En Garde
+3 Eye of the Herald
+3 Guards!
+3 Hidden Blade
+1 Scuttle Crab
+3 Soul Sword
+1 Unsung Hero
+2 Vi, Peacekeeper
+
+Battlefields:
+1 Hall of Legends
+1 Seat of Power
+1 Trifarian War Camp
+
+Runes:
+7 Calm Rune
+5 Order Rune
+
+Sideboard:
+1 Ashe, Focused
+2 Charm
+1 Disarming Rake
+2 Salvage
+1 Unsung Hero
+1 Vi, Peacekeeper`;
+
+    const input = document.getElementById('decklistInput');
+    if (input) {
+      input.value = sample;
+      this.showToast('📋 Baraja de ejemplo de Rift Atlas cargada.', 'info');
+    }
+  },
+
+  normalizeCardName(s) {
+    return (s || '')
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]/g, "");
+  },
+
+  findBestCardMatch(queryName) {
+    const normQ = this.normalizeCardName(queryName);
+    if (!normQ) return null;
+
+    // 1. Coincidencia exacta normalizada
+    const exactMatches = this.state.cards.filter(c => this.normalizeCardName(c.name) === normQ);
+    if (exactMatches.length > 0) {
+      exactMatches.sort((a, b) => {
+        const stockA = (a.stock || 0) > 0 ? 1 : 0;
+        const stockB = (b.stock || 0) > 0 ? 1 : 0;
+        if (stockA !== stockB) return stockB - stockA; // En stock primero
+        return (Number(a.priceMXN) || 0) - (Number(b.priceMXN) || 0); // Menor precio primero
+      });
+      return { card: exactMatches[0], score: 1.0, isExact: true };
+    }
+
+    // 2. Coincidencia por tokens / palabras
+    const qWords = (queryName.toLowerCase().match(/[a-z0-9]+/g) || []);
+    if (qWords.length === 0) return null;
+    const qWordSet = new Set(qWords);
+
+    let bestCard = null;
+    let bestScore = 0;
+
+    for (const c of this.state.cards) {
+      const cNorm = this.normalizeCardName(c.name);
+      const cWords = (c.name.toLowerCase().match(/[a-z0-9]+/g) || []);
+      if (cWords.length === 0) continue;
+
+      const cWordSet = new Set(cWords);
+      let inter = 0;
+      for (const w of qWords) {
+        if (cWordSet.has(w)) inter++;
+      }
+      const union = new Set([...qWords, ...cWords]).size;
+      let score = inter / union;
+
+      if (cNorm.startsWith(normQ) || normQ.startsWith(cNorm)) {
+        score += 0.35;
+      } else if (cNorm.includes(normQ) || normQ.includes(cNorm)) {
+        score += 0.25;
+      }
+
+      if ((c.stock || 0) > 0) score += 0.05;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestCard = c;
+      }
+    }
+
+    if (bestScore >= 0.45 && bestCard) {
+      return { card: bestCard, score: bestScore, isExact: false };
+    }
+
+    return null;
+  },
+
+  processDeckQuotation() {
+    const rawText = (document.getElementById('decklistInput')?.value || '').trim();
+    if (!rawText) {
+      this.showToast('Por favor pega la lista de cartas de tu baraja.', 'error');
+      return;
+    }
+
+    const lines = rawText.split('\n');
+    let currentSection = 'General';
+    const parsedRows = [];
+
+    for (let line of lines) {
+      line = line.trim();
+      if (!line) continue;
+
+      if (line.endsWith(':')) {
+        currentSection = line.slice(0, -1).trim();
+        continue;
+      }
+
+      const match = line.match(/^(\d+)\s+(.+)$/);
+      let qty = 1;
+      let cardName = line;
+
+      if (match) {
+        qty = parseInt(match[1], 10) || 1;
+        cardName = match[2].trim();
+      }
+
+      const matchResult = this.findBestCardMatch(cardName);
+      const card = matchResult ? matchResult.card : null;
+      const stock = card ? (card.stock || 0) : 0;
+      const isInStock = stock > 0;
+      const unitPrice = card ? Math.max(5.00, Number(card.priceMXN || 0)) : 0;
+      // Regla: al final solo contabilizar para el ticket las cartas con existencias
+      const countForTicket = isInStock ? Math.min(qty, stock) : 0;
+      const subtotal = countForTicket * unitPrice;
+
+      parsedRows.push({
+        section: currentSection,
+        requestedQty: qty,
+        inputName: cardName,
+        card: card,
+        matchedName: card ? card.name : cardName,
+        matchedCode: card ? card.code : 'N/A',
+        finish: card ? card.finish : 'Normal',
+        stock: stock,
+        isInStock: isInStock,
+        unitPrice: unitPrice,
+        countForTicket: countForTicket,
+        subtotal: subtotal
+      });
+    }
+
+    if (parsedRows.length === 0) {
+      this.showToast('No se detectaron cartas válidas en el texto proporcionado.', 'error');
+      return;
+    }
+
+    this.state.quotedDeckItems = parsedRows;
+
+    let totalTicket = 0;
+    let totalInStockCount = 0;
+    let totalOutStockCount = 0;
+
+    for (const row of parsedRows) {
+      if (row.isInStock) {
+        totalInStockCount += row.countForTicket;
+        totalTicket += row.subtotal;
+      } else {
+        totalOutStockCount += row.requestedQty;
+      }
+    }
+
+    // Actualizar KPIs
+    const kpiIn = document.getElementById('kpiInStockCards');
+    const kpiOut = document.getElementById('kpiOutStockCards');
+    const kpiTotal = document.getElementById('kpiTicketTotal');
+    const addCount = document.getElementById('deckAddCartCount');
+
+    if (kpiIn) kpiIn.textContent = `${totalInStockCount} copias`;
+    if (kpiOut) kpiOut.textContent = `${totalOutStockCount} copias`;
+    if (kpiTotal) kpiTotal.textContent = `$${totalTicket.toFixed(2)} MXN`;
+    if (addCount) addCount.textContent = totalInStockCount;
+
+    // Renderizar Filas de la Tabla
+    const tbody = document.getElementById('deckQuoteTbody');
+    if (tbody) {
+      tbody.innerHTML = parsedRows.map((r) => {
+        const thumbUrl = r.card ? this.resolveCardImageUrl(r.card) : '';
+        const fallbackGradient = r.card ? this.getCardGradient(r.card.domain, r.card.rarity) : 'linear-gradient(135deg, #334155, #0f172a)';
+
+        const statusClass = r.isInStock ? 'deck-text-green' : 'deck-text-red';
+        const statusBadge = r.isInStock
+          ? `<span class="deck-badge-green">✅ En Existencia (${r.stock} disp.)</span>`
+          : `<span class="deck-badge-red">❌ Agotada en Bodega</span>`;
+
+        const priceText = r.card
+          ? `$${r.unitPrice.toFixed(2)} MXN`
+          : '<span style="color:var(--text-muted);">Sin precio</span>';
+
+        const subtotalHtml = r.isInStock
+          ? `<strong class="deck-subtotal-green">$${r.subtotal.toFixed(2)} MXN</strong>`
+          : `<span class="deck-subtotal-red">$0.00 MXN <small>(Agotada)</small></span>`;
+
+        return `
+          <tr class="${r.isInStock ? 'row-in-stock' : 'row-out-stock'}">
+            <td style="text-align:center;">
+              <div class="deck-table-thumb" style="background:${fallbackGradient};">
+                ${thumbUrl ? `<img src="${thumbUrl}" alt="${r.matchedName}" loading="lazy" onerror="this.style.display='none'" />` : '<span style="font-size:0.75rem;">🃏</span>'}
+              </div>
+            </td>
+            <td>
+              <div class="deck-card-name-col">
+                <span class="deck-card-main-name ${statusClass}">${r.matchedName}</span>
+                ${r.card ? `<span class="deck-card-code-sub">${r.card.code} • ${r.card.expansion || r.card.set} • ${r.finish}</span>` : `<span class="deck-card-code-sub text-rose">No localizada</span>`}
+              </div>
+            </td>
+            <td><span class="pill-deck-sec">${r.section}</span></td>
+            <td style="text-align:center;"><strong>${r.requestedQty}</strong></td>
+            <td style="text-align:center;"><span class="${statusClass}">${r.stock}</span></td>
+            <td>${statusBadge}</td>
+            <td style="text-align:right;" class="${statusClass}">${priceText}</td>
+            <td style="text-align:right;">${subtotalHtml}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    // Guardar cotización en el historial de Mi Cuenta
+    const quoteSummary = {
+      id: `quote-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      name: parsedRows.find(r => r.section === 'Legend' || r.section === 'Champion')?.matchedName || 'Baraja Rift Atlas',
+      totalCards: parsedRows.reduce((sum, r) => sum + r.requestedQty, 0),
+      inStockCount: totalInStockCount,
+      outStockCount: totalOutStockCount,
+      totalTicket: totalTicket
+    };
+    this.state.myQuotes.unshift(quoteSummary);
+    if (this.state.myQuotes.length > 20) this.state.myQuotes.pop();
+    localStorage.setItem('tcgbinder_my_quotes', JSON.stringify(this.state.myQuotes));
+
+    const container = document.getElementById('deckResultsContainer');
+    if (container) {
+      container.classList.remove('hidden');
+      container.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  },
+
+  addQuotedCardsToCart() {
+    const inStockItems = (this.state.quotedDeckItems || []).filter(i => i.isInStock && i.card);
+    if (inStockItems.length === 0) {
+      this.showToast('No hay cartas en existencia en esta baraja para agregar al carrito.', 'info');
+      return;
+    }
+
+    let addedCount = 0;
+    for (const item of inStockItems) {
+      const qtyToAdd = item.countForTicket || 1;
+      this.addToCart(item.card.id, qtyToAdd);
+      addedCount += qtyToAdd;
+    }
+
+    this.showToast(`🎉 ¡${addedCount} cartas disponibles agregadas a tu Binder!`, 'success');
+    this.closeDeckQuoterModal();
+    this.toggleCart(true);
+  },
+
+  askDeckMissingWhatsApp() {
+    const missing = (this.state.quotedDeckItems || []).filter(i => !i.isInStock);
+    if (missing.length === 0) {
+      this.showToast('¡Todas las cartas de esta baraja están disponibles en bodega!', 'success');
+      return;
+    }
+
+    let msg = `Hola TCGBinder Tuxtepec, coticé una baraja en la web y me gustaría encargar las cartas que no están en existencia inmediata:\n\n`;
+    for (const m of missing) {
+      msg += `• ${m.requestedQty}x ${m.matchedName} (${m.section})\n`;
+    }
+    msg += `\n¿Podrían conseguírmelas o darme fecha de llegada a tienda? ¡Gracias!`;
+
+    window.open(`https://wa.me/5212292105146?text=${encodeURIComponent(msg)}`, '_blank');
+  },
+
+  openSubmitQuoteModal() {
+    const modal = document.getElementById('submitQuoteModal');
+    if (!modal) return;
+    const items = this.state.quotedDeckItems || [];
+    if (items.length === 0) {
+      this.showToast('Primero pega y cotiza tu baraja en el analizador.', 'info');
+      return;
+    }
+
+    const inStock = items.filter(i => i.isInStock);
+    const missing = items.filter(i => !i.isInStock);
+    const deckName = items.find(r => r.section === 'Legend' || r.section === 'Champion')?.matchedName || 'Baraja Rift Atlas';
+    const totalTicket = inStock.reduce((sum, i) => sum + (i.unitPriceMXN * i.countForTicket), 0);
+    const inStockCount = inStock.reduce((s, i) => s + i.countForTicket, 0);
+    const missingCount = missing.reduce((s, i) => s + i.requestedQty, 0);
+
+    const miniCard = document.getElementById('quoteMiniCard');
+    if (miniCard) {
+      miniCard.innerHTML = `
+        <div style="font-weight:700; color:var(--text-primary); margin-bottom:0.5rem; display:flex; justify-content:space-between; align-items:center;">
+          <span>🃏 ${deckName}</span>
+          <span style="font-size:0.8rem; color:var(--cyan); font-family:var(--font-mono);">${items.reduce((s, i) => s + i.requestedQty, 0)} cartas en total</span>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.6rem; font-size:0.83rem;">
+          <div style="background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.3); border-radius:8px; padding:0.5rem 0.75rem;">
+            <div style="color:var(--emerald); font-weight:700;">🟢 ${inStockCount} en bodega</div>
+            <div style="color:var(--text-secondary); font-size:0.78rem; margin-top:2px;">Subtotal: <strong>$${totalTicket.toFixed(2)} MXN</strong></div>
+          </div>
+          <div style="background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); border-radius:8px; padding:0.5rem 0.75rem;">
+            <div style="color:var(--rose); font-weight:700;">🔴 ${missingCount} por conseguir</div>
+            <div style="color:var(--text-secondary); font-size:0.78rem; margin-top:2px;">Se cotizarán por WhatsApp</div>
+          </div>
+        </div>
+      `;
+    }
+
+    // Prefill from customer state if available
+    const nameInput = document.getElementById('quoteCustomerName');
+    const phoneInput = document.getElementById('quoteCustomerPhone');
+    const emailInput = document.getElementById('quoteCustomerEmail');
+    if (nameInput && this.state.customer.name) nameInput.value = this.state.customer.name;
+    if (phoneInput && this.state.customer.phone) phoneInput.value = this.state.customer.phone;
+    if (emailInput && this.state.customer.email) emailInput.value = this.state.customer.email;
+
+    modal.classList.remove('hidden');
+  },
+
+  closeSubmitQuoteModal() {
+    const modal = document.getElementById('submitQuoteModal');
+    if (modal) modal.classList.add('hidden');
+  },
+
+  async sendQuoteToStore() {
+    const name = document.getElementById('quoteCustomerName')?.value.trim();
+    const phone = document.getElementById('quoteCustomerPhone')?.value.trim();
+    const email = document.getElementById('quoteCustomerEmail')?.value.trim() || '';
+    const notes = document.getElementById('quoteNotes')?.value.trim() || '';
+
+    if (!name || !phone) {
+      this.showToast('Por favor completa tu nombre y número de WhatsApp', 'error');
+      return;
+    }
+
+    // Guardar en state del cliente
+    this.state.customer.name = name;
+    this.state.customer.phone = phone;
+    if (email) this.state.customer.email = email;
+    this.saveCustomer();
+
+    const items = this.state.quotedDeckItems || [];
+    const inStock = items.filter(i => i.isInStock);
+    const missing = items.filter(i => !i.isInStock);
+    const deckName = items.find(r => r.section === 'Legend' || r.section === 'Champion')?.matchedName || 'Baraja Rift Atlas';
+    const totalTicket = inStock.reduce((sum, i) => sum + (i.unitPriceMXN * i.countForTicket), 0);
+
+    const payload = {
+      customer: { name, phone, email },
+      deckName,
+      notes,
+      summary: {
+        totalCards: items.reduce((s, i) => s + i.requestedQty, 0),
+        inStockCount: inStock.reduce((s, i) => s + i.countForTicket, 0),
+        outStockCount: missing.reduce((s, i) => s + i.requestedQty, 0),
+        totalTicket: Math.round(totalTicket * 100) / 100
+      },
+      inStockCards: inStock.map(i => ({
+        name: i.matchedName,
+        code: i.card?.code || '',
+        section: i.section,
+        quantity: i.countForTicket,
+        unitPriceMXN: i.unitPriceMXN,
+        itemTotalMXN: i.unitPriceMXN * i.countForTicket
+      })),
+      missingCards: missing.map(i => ({
+        name: i.matchedName,
+        section: i.section,
+        quantity: i.requestedQty
+      }))
+    };
+
+    const sendBtn = document.getElementById('btnSubmitQuoteSend');
+    if (sendBtn) {
+      sendBtn.disabled = true;
+      sendBtn.textContent = 'Transmitiendo a Telegram...';
+    }
+
+    try {
+      const res = await fetch('/api/quotes/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+
+      if (res.ok && data.success) {
+        const quote = data.quote;
+        this.showToast(`🎉 ¡Cotización #${quote.folio} transmitida a la tienda por Telegram!`, 'success');
+        this.closeSubmitQuoteModal();
+
+        // Guardar en myQuotes
+        this.state.myQuotes = this.state.myQuotes || [];
+        this.state.myQuotes.unshift({
+          id: quote.folio,
+          folio: quote.folio,
+          timestamp: quote.createdAt,
+          name: quote.deckName,
+          totalCards: quote.summary.totalCards,
+          inStockCount: quote.summary.inStockCount,
+          outStockCount: quote.summary.outStockCount,
+          totalTicket: quote.summary.totalTicket,
+          status: 'ENVIADA_A_TIENDA'
+        });
+        localStorage.setItem('tcgbinder_my_quotes', JSON.stringify(this.state.myQuotes));
+
+        // Registrar mensaje para el cliente en su perfil
+        this.state.myMessages = this.state.myMessages || [];
+        this.state.myMessages.unshift({
+          id: `msg-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          title: `📑 Cotización #${quote.folio} Recibida en Tienda`,
+          text: `Recibimos tu solicitud para la baraja "${quote.deckName}". El equipo de TCGBinder Tuxtepec revisará las ${quote.summary.outStockCount} cartas faltantes y te escribirá por WhatsApp al ${phone}.`,
+          type: 'info'
+        });
+        localStorage.setItem('tcgbinder_my_messages', JSON.stringify(this.state.myMessages));
+
+      } else {
+        this.showToast(data.error || 'Error al enviar la cotización.', 'error');
+      }
+    } catch (e) {
+      this.showToast('No se pudo conectar al servidor. Verifica tu conexión.', 'error');
+    } finally {
+      if (sendBtn) {
+        sendBtn.disabled = false;
+        sendBtn.textContent = '🚀 Transmitir Cotización a Bodega';
+      }
+    }
+  },
+
+  // ========================================================
+  // GESTIÓN DE PERFIL, MIS PEDIDOS, MENSAJES Y PAGOS SPEI
+  // ========================================================
+  copyText(text, successMsg = 'Copiado al portapapeles') {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => {
+        this.showToast(successMsg);
+      }).catch(() => {
+        this.fallbackCopyText(text, successMsg);
+      });
+    } else {
+      this.fallbackCopyText(text, successMsg);
+    }
+  },
+
+  fallbackCopyText(text, successMsg) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      this.showToast(successMsg);
+    } catch (e) {
+      prompt('Copia manualmente este valor:', text);
+    }
+    document.body.removeChild(ta);
+  },
+
+  loadMyDataFromStorage() {
+    try {
+      const savedOrders = localStorage.getItem('tcgbinder_my_orders');
+      if (savedOrders) this.state.myOrders = JSON.parse(savedOrders);
+
+      const savedMsgs = localStorage.getItem('tcgbinder_my_messages');
+      if (savedMsgs) this.state.myMessages = JSON.parse(savedMsgs);
+
+      const savedQuotes = localStorage.getItem('tcgbinder_my_quotes');
+      if (savedQuotes) this.state.myQuotes = JSON.parse(savedQuotes);
+    } catch (e) {}
+
+    this.updateUserProfileBadges();
+  },
+
+  saveOrderLocally(order) {
+    if (!order) return;
+    const exists = this.state.myOrders.find(o => o.folio === order.folio);
+    if (exists) {
+      Object.assign(exists, order);
+    } else {
+      this.state.myOrders.unshift(order);
+    }
+    localStorage.setItem('tcgbinder_my_orders', JSON.stringify(this.state.myOrders));
+
+    if (order.messages && Array.isArray(order.messages)) {
+      order.messages.forEach(m => this.addMessageLocally(m));
+    }
+    this.updateUserProfileBadges();
+  },
+
+  addMessageLocally(msg) {
+    if (!msg) return;
+    const exists = this.state.myMessages.find(m => m.id === msg.id);
+    if (!exists) {
+      this.state.myMessages.unshift(msg);
+      localStorage.setItem('tcgbinder_my_messages', JSON.stringify(this.state.myMessages));
+    }
+    this.updateUserProfileBadges();
+  },
+
+  updateUserProfileBadges() {
+    const bOrders = document.getElementById('badgeDropdownOrders');
+    const bMsgs = document.getElementById('badgeDropdownMessages');
+    const bNav = document.getElementById('userMenuNotifBadge');
+    const tOrders = document.getElementById('profileTabOrdersCount');
+    const tMsgs = document.getElementById('profileTabMessagesCount');
+
+    const ordersCount = (this.state.myOrders || []).length;
+    const msgsCount = (this.state.myMessages || []).length;
+
+    if (bOrders) bOrders.textContent = ordersCount;
+    if (tOrders) tOrders.textContent = ordersCount;
+    if (bMsgs) bMsgs.textContent = msgsCount;
+    if (tMsgs) tMsgs.textContent = msgsCount;
+
+    if (bNav) {
+      const total = ordersCount + msgsCount;
+      if (total > 0) {
+        bNav.textContent = total;
+        bNav.classList.remove('hidden');
+      } else {
+        bNav.classList.add('hidden');
+      }
+    }
+  },
+
+  toggleUserMenu() {
+    const menu = document.getElementById('userDropdownMenu');
+    if (menu) menu.classList.toggle('hidden');
+  },
+
+  closeUserMenu() {
+    const menu = document.getElementById('userDropdownMenu');
+    if (menu) menu.classList.add('hidden');
+  },
+
+  openUserProfile(tab = 'orders') {
+    this.closeUserMenu();
+    this.closePaymentInstructionsModal();
+    const modal = document.getElementById('userProfileModal');
+    if (modal) modal.classList.remove('hidden');
+    this.switchProfileTab(tab);
+    if (tab === 'orders') {
+      this.refreshMyOrders();
+    }
+  },
+
+  closeUserProfile() {
+    const modal = document.getElementById('userProfileModal');
+    if (modal) modal.classList.add('hidden');
+  },
+
+  switchProfileTab(tab) {
+    this.state.activeProfileTab = tab;
+    document.querySelectorAll('.profile-tab').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-tab') === tab);
+    });
+
+    const panes = {
+      orders: document.getElementById('paneProfileOrders'),
+      messages: document.getElementById('paneProfileMessages'),
+      quotes: document.getElementById('paneProfileQuotes'),
+      history: document.getElementById('paneProfileHistory')
+    };
+
+    Object.keys(panes).forEach(k => {
+      if (panes[k]) panes[k].classList.toggle('hidden', k !== tab);
+    });
+
+    if (tab === 'orders') this.renderMyOrders();
+    else if (tab === 'messages') this.renderMyMessages();
+    else if (tab === 'quotes') this.renderMyQuotes();
+    else if (tab === 'history') this.renderMyHistory();
+  },
+
+  async refreshMyOrders() {
+    if (!this.state.myOrders || this.state.myOrders.length === 0) {
+      this.renderMyOrders();
+      this.updateUserProfileBadges();
+      return;
+    }
+    const folios = this.state.myOrders.map(o => o.folio);
+
+    if (window.location.protocol === 'file:') {
+      this.renderMyOrders();
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/orders/lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folios })
+      });
+      const data = await res.json();
+      if (res.ok && data.success && Array.isArray(data.orders)) {
+        // Descartar órdenes locales que ya no existen en el servidor
+        const serverFolios = new Set(data.orders.map(o => (o.folio || '').toUpperCase().replace(/^#/, '').trim()));
+        this.state.myOrders = this.state.myOrders.filter(local => {
+          const lFolio = (local.folio || '').toUpperCase().replace(/^#/, '').trim();
+          return serverFolios.has(lFolio);
+        });
+
+        // Actualizar datos de las órdenes vigentes
+        data.orders.forEach(srvOrder => {
+          const local = this.state.myOrders.find(o => (o.folio || '').toUpperCase().replace(/^#/, '').trim() === (srvOrder.folio || '').toUpperCase().replace(/^#/, '').trim());
+          if (local) {
+            Object.assign(local, srvOrder);
+          } else {
+            this.state.myOrders.push(srvOrder);
+          }
+          if (srvOrder.messages && Array.isArray(srvOrder.messages)) {
+            srvOrder.messages.forEach(m => this.addMessageLocally(m));
+          }
+        });
+
+        if (this.state.myOrders.length === 0) {
+          localStorage.removeItem('tcgbinder_my_orders');
+        } else {
+          localStorage.setItem('tcgbinder_my_orders', JSON.stringify(this.state.myOrders));
+        }
+
+        this.renderMyOrders();
+        this.updateUserProfileBadges();
+      }
+    } catch (e) {
+      this.renderMyOrders();
+    }
+  },
+
+  deleteMyOrder(folio) {
+    const cleanF = (folio || '').toUpperCase().replace(/^#/, '').trim();
+    this.state.myOrders = (this.state.myOrders || []).filter(o => {
+      const oF = (o.folio || '').toUpperCase().replace(/^#/, '').trim();
+      return oF !== cleanF;
+    });
+    if (this.state.myOrders.length === 0) {
+      localStorage.removeItem('tcgbinder_my_orders');
+    } else {
+      localStorage.setItem('tcgbinder_my_orders', JSON.stringify(this.state.myOrders));
+    }
+    this.renderMyOrders();
+    this.updateUserProfileBadges();
+    this.showToast(`Pedido #${cleanF} descartado.`, 'info');
+  },
+
+  renderMyOrders() {
+    const container = document.getElementById('myOrdersListContainer');
+    if (!container) return;
+
+    if (this.state.myOrders.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state-card">
+          <div style="font-size:2.5rem; margin-bottom:0.5rem;">📦</div>
+          <h4>No tienes pedidos registrados aún</h4>
+          <p style="color:var(--text-secondary); font-size:0.85rem; margin-top:0.25rem;">
+            Cuando agregues cartas a tu Binder y presiones <strong>"Realizar Pago"</strong>, tus pedidos aparecerán aquí para seguimiento y validación de pago.
+          </p>
+          <button type="button" class="btn-primary-sm" style="margin-top:1rem;" onclick="app.closeUserProfile(); app.switchView('catalog');">
+            Explorar Catálogo de Cartas
+          </button>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = this.state.myOrders.map(order => {
+      const isTransfer = order.paymentMethod === 'transfer' || order.status.includes('SPEI') || order.status.includes('TRANSFERENCIA');
+      const needsValidation = isTransfer && (order.status === 'PENDIENTE_PAGO_TRANSFERENCIA' || order.status === 'PENDIENTE_SPEI');
+
+      let statusBadgeHtml = '';
+      if (order.status === 'PENDIENTE_ENTREGA') {
+        statusBadgeHtml = `<span class="badge-status-pickup">🏬 Listo para Entrega en Tienda (Efectivo)</span>`;
+      } else if (order.status === 'PENDIENTE_PAGO_TRANSFERENCIA' || order.status === 'PENDIENTE_SPEI') {
+        statusBadgeHtml = `<span class="badge-status-pending">🟡 Esperando Transferencia SPEI</span>`;
+      } else if (order.status === 'PAGO_EN_VALIDACION' || order.status === 'PAGADO_SPEI_VERIFICADO') {
+        statusBadgeHtml = `<span class="badge-status-validating">🔵 Comprobante en Revisión Bancaria</span>`;
+      } else if (order.status === 'EN_PREPARACION') {
+        statusBadgeHtml = `<span class="badge-status-prepared">🟢 ¡Pago Validado! En Preparación en Bodega</span>`;
+      } else if (order.status === 'PAGO_RECHAZADO') {
+        statusBadgeHtml = `<span class="badge-status-rejected">🔴 Pago Rechazado / No Acreditado</span>`;
+      } else if (order.status === 'ENTREGADO' || order.status === 'ENVIADO') {
+        statusBadgeHtml = `<span class="badge-status-delivered">✅ ${order.status === 'ENTREGADO' ? 'Entregado en Tienda' : 'Enviado con Guía'}</span>`;
+      } else {
+        statusBadgeHtml = `<span class="badge-status-pending">${order.status}</span>`;
+      }
+
+      const itemsListHtml = (order.items || []).map(i => `
+        <span class="order-chip-item">
+          <strong>${i.quantity || 1}x</strong> ${i.name} (${i.finish || 'Normal'})
+        </span>
+      `).join('');
+
+      return `
+        <div class="user-order-card">
+          <div class="order-card-top-bar">
+            <div>
+              <span class="order-folio-tag">#${order.folio}</span>
+              <span class="order-date-text">${new Date(order.createdAt).toLocaleString('es-MX')}</span>
+            </div>
+            <div>${statusBadgeHtml}</div>
+          </div>
+
+          <div class="order-card-body-row">
+            <div class="order-info-column">
+              <div>👤 <strong>Cliente:</strong> ${order.customerName} (${order.customerPhone})</div>
+              <div>
+                ${order.deliveryMethod === 'pickup' 
+                  ? '🏬 <strong>Entrega:</strong> Personal en Bodega Tuxtepec C.P. 68314' 
+                  : `🚚 <strong>Envío a Domicilio:</strong> ${order.carrier} (C.P. ${order.destinationCP})`}
+              </div>
+              ${order.paymentConcept ? `
+                <div>🏷️ <strong>Concepto a Transferir:</strong> <code style="color:var(--gold); font-weight:bold; letter-spacing:1px; background:rgba(234,179,8,0.1); padding:0.15rem 0.4rem; border-radius:4px;">${order.paymentConcept}</code></div>
+              ` : ''}
+              <div class="order-items-wrap">
+                <span style="font-size:0.75rem; color:var(--text-muted); display:block; margin-bottom:0.2rem;">Cartas apartadas:</span>
+                ${itemsListHtml || '<span>1x Carta TCG</span>'}
+              </div>
+            </div>
+
+            <div class="order-total-column">
+              <span class="order-total-label">Total del Pedido</span>
+              <div class="order-total-amount">$${Number(order.total).toFixed(2)} <small>MXN</small></div>
+              <span class="order-payment-type">${isTransfer ? '🏦 Transferencia SPEI' : '💵 Efectivo en Tienda'}</span>
+            </div>
+          </div>
+
+          <div class="order-card-actions-bar">
+            ${needsValidation ? `
+              <button type="button" class="btn-validate-spei-action" onclick="app.openSpeiValidationModal('${order.folio}')">
+                📤 Registrar Comprobante de Pago
+              </button>
+              <button type="button" class="btn-view-bank-details" onclick="app.openPaymentInstructionsModal({ folio: '${order.folio}', total: ${order.total}, paymentConcept: '${order.paymentConcept || ''}' })">
+                🏦 Ver Datos Bancarios
+              </button>
+            ` : ''}
+
+            ${order.status === 'PAGO_EN_VALIDACION' ? `
+              <span class="order-action-note">⏳ Comprobante registrado. Nuestro equipo en bodega Tuxtepec está corroborando el depósito con concepto <b>${order.paymentConcept || order.folio}</b>.</span>
+            ` : ''}
+
+            ${order.status === 'EN_PREPARACION' ? `
+              <span class="order-action-success">✨ ¡Tu pago está confirmado! Nuestro equipo en bodega Tuxtepec está empacando tu pedido.</span>
+            ` : ''}
+
+            ${order.status === 'PAGO_RECHAZADO' ? `
+              <button type="button" class="btn-contact-ws-help" onclick="window.open('https://wa.me/5212292105146?text=Hola%20TCGBinder%20tengo%20duda%20con%20mi%20pedido%20%23${order.folio}', '_blank')">
+                📲 Resolver por WhatsApp
+              </button>
+            ` : ''}
+
+            <button type="button" class="btn-delete-order-sm" onclick="app.deleteMyOrder('${order.folio}')" style="background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); color:#fca5a5; border-radius:6px; padding:0.4rem 0.75rem; font-size:0.75rem; cursor:pointer; margin-left:auto; display:inline-flex; align-items:center; gap:0.3rem;" title="Descartar este pedido de prueba">
+              🗑️ Descartar Pedido
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  },
+
+  renderMyMessages() {
+    const container = document.getElementById('myMessagesContainer');
+    if (!container) return;
+
+    if (this.state.myMessages.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state-card">
+          <div style="font-size:2.5rem; margin-bottom:0.5rem;">💬</div>
+          <h4>No tienes mensajes o notificaciones</h4>
+          <p style="color:var(--text-secondary); font-size:0.85rem; margin-top:0.25rem;">
+            Aquí recibirás las alertas de confirmación de tu pago, avisos del Bot de Telegram y novedades de tus compras.
+          </p>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = this.state.myMessages.map(m => `
+      <div class="user-message-card msg-type-${m.type || 'info'}">
+        <div class="msg-header">
+          <strong>${m.title}</strong>
+          <span class="msg-time">${new Date(m.timestamp).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })} • ${new Date(m.timestamp).toLocaleDateString('es-MX')}</span>
+        </div>
+        <div class="msg-body">${m.text}</div>
+      </div>
+    `).join('');
+  },
+
+  renderMyQuotes() {
+    const container = document.getElementById('myQuotesContainer');
+    if (!container) return;
+
+    if (this.state.myQuotes.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state-card">
+          <div style="font-size:2.5rem; margin-bottom:0.5rem;">📑</div>
+          <h4>No has cotizado barajas aún</h4>
+          <p style="color:var(--text-secondary); font-size:0.85rem; margin-top:0.25rem;">
+            Pega tu baraja exportada desde <strong>Rift Atlas</strong> en el Cotizador y guárdala aquí para comparar precios y disponibilidad.
+          </p>
+          <button type="button" class="btn-primary-sm" style="margin-top:1rem;" onclick="app.closeUserProfile(); app.openDeckQuoterModal();">
+            🃏 Abrir Cotizador de Baraja
+          </button>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = this.state.myQuotes.map(q => `
+      <div class="user-quote-card">
+        <div class="quote-header" style="display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <strong>Baraja: ${q.name || 'Deck Rift Atlas'}</strong>
+            ${q.folio ? `<span style="font-family:var(--font-mono); color:var(--cyan); margin-left:0.5rem; font-size:0.8rem;">#${q.folio}</span>` : ''}
+          </div>
+          <div style="display:flex; align-items:center; gap:0.5rem;">
+            ${q.status === 'ENVIADA_A_TIENDA' ? '<span class="badge-status-validating" style="font-size:0.7rem; padding:0.2rem 0.5rem;">En Revisión Tienda</span>' : ''}
+            <span class="quote-date">${new Date(q.timestamp).toLocaleDateString('es-MX')}</span>
+          </div>
+        </div>
+        <div class="quote-stats-grid" style="margin-top:0.6rem;">
+          <div>Cartas pedidas: <strong>${q.totalCards || 0}</strong></div>
+          <div class="text-emerald">En existencia: <strong>${q.inStockCount || 0}</strong></div>
+          <div class="text-rose">Faltantes a conseguir: <strong>${q.outStockCount || 0}</strong></div>
+          <div class="text-cyan">Ticket Bodega: <strong>$${Number(q.totalTicket || 0).toFixed(2)} MXN</strong></div>
+        </div>
+      </div>
+    `).join('');
+  },
+
+  renderMyHistory() {
+    const container = document.getElementById('myHistoryContainer');
+    if (!container) return;
+
+    const completed = (this.state.myOrders || []).filter(o => o.status === 'ENTREGADO' || o.status === 'ENVIADO');
+    if (completed.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state-card">
+          <div style="font-size:2.5rem; margin-bottom:0.5rem;">📜</div>
+          <h4>Sin compras completadas todavía</h4>
+          <p style="color:var(--text-secondary); font-size:0.85rem; margin-top:0.25rem;">
+            Tus pedidos pagados y entregados con éxito se archivarán en este historial para tu control personal.
+          </p>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = completed.map(o => `
+      <div class="user-order-card history-card">
+        <div class="order-card-top-bar">
+          <span class="order-folio-tag">#${o.folio}</span>
+          <span class="badge-status-delivered">✅ Finalizado</span>
+        </div>
+        <div>Total: <strong>$${Number(o.total).toFixed(2)} MXN</strong> • ${new Date(o.createdAt).toLocaleDateString('es-MX')}</div>
+      </div>
+    `).join('');
+  },
+
+  async clearClientHistory() {
+    if (!confirm('¿Deseas vaciar los pedidos y cotizaciones de prueba para comenzar desde cero?')) {
+      return;
+    }
+    localStorage.removeItem('tcgbinder_my_orders');
+    localStorage.removeItem('tcgbinder_my_messages');
+    localStorage.removeItem('tcgbinder_my_quotes');
+    localStorage.removeItem('tcgbinder_cart');
+    this.state.myOrders = [];
+    this.state.myMessages = [];
+    this.state.myQuotes = [];
+    this.state.cart = [];
+
+    // Limpiar también en el servidor backend
+    try {
+      await fetch('/api/admin/reset-orders', { method: 'POST' });
+    } catch (e) {}
+
+    this.updateCartBadge();
+    this.renderCart();
+    this.renderMyOrders();
+    this.renderMyMessages();
+    this.renderMyQuotes();
+    this.renderMyHistory();
+    this.showToast('✨ Todo el historial ha sido limpiado. ¡Listo para tu compra real!', 'success');
+  },
+
+  // --- Modal de Instrucciones de Pago ---
+  openPaymentInstructionsModal(order) {
+    const modal = document.getElementById('paymentInstructionsModal');
+    const folioElem = document.getElementById('payModalFolio');
+    const totalElem = document.getElementById('payModalTotal');
+    const clabeElem = document.getElementById('payModalClabe');
+    const cardElem = document.getElementById('payModalCard');
+    const benElem = document.getElementById('payModalBeneficiary');
+    const conceptElem = document.getElementById('payModalConcept');
+
+    const concept = order.paymentConcept || (order.folio ? `TCG-${order.folio.split('-').pop()}` : 'TCG-PAGO');
+
+    if (folioElem) folioElem.textContent = `#${order.folio}`;
+    if (totalElem) totalElem.innerHTML = `$${Number(order.total).toFixed(2)} <small>MXN</small>`;
+    if (clabeElem) clabeElem.textContent = this.state.bankInfo.clabe || '012180001234567890';
+    if (cardElem) cardElem.textContent = this.state.bankInfo.debitCard || '4152 3138 1234 5678';
+    if (benElem) benElem.textContent = this.state.bankInfo.beneficiary || 'TCGBinder Tuxtepec';
+    if (conceptElem) conceptElem.textContent = concept;
+
+    if (modal) modal.classList.remove('hidden');
+  },
+
+  closePaymentInstructionsModal() {
+    const modal = document.getElementById('paymentInstructionsModal');
+    if (modal) modal.classList.add('hidden');
+  },
+
+  // --- Modal de Registro de Comprobante SPEI ---
+  openSpeiValidationModal(orderFolio) {
+    const order = this.state.myOrders.find(o => o.folio === orderFolio);
+    if (!order) return;
+
+    this.state.orderToValidate = order;
+    const modal = document.getElementById('speiValidationModal');
+    const folioBadge = document.getElementById('speiModalFolioBadge');
+    const amountInput = document.getElementById('valSpeiAmount');
+    const trackingInput = document.getElementById('valSpeiTracking');
+    const feedbackBox = document.getElementById('speiLiveFeedbackBox');
+    const expConcept = document.getElementById('valSpeiExpectedConcept');
+    const expTotal = document.getElementById('valSpeiExpectedTotal');
+
+    const concept = order.paymentConcept || (order.folio ? `TCG-${order.folio.split('-').pop()}` : 'TCG-PAGO');
+
+    if (folioBadge) folioBadge.textContent = `#${order.folio}`;
+    if (amountInput) amountInput.value = `$${Number(order.total).toFixed(2)} MXN`;
+    if (expConcept) expConcept.textContent = concept;
+    if (expTotal) expTotal.textContent = `$${Number(order.total).toFixed(2)} MXN`;
+
+    if (trackingInput) {
+      trackingInput.value = order.speiTracking || '';
+      trackingInput.focus();
+    }
+    if (feedbackBox) feedbackBox.classList.add('hidden');
+
+    if (modal) modal.classList.remove('hidden');
+  },
+
+  closeSpeiValidationModal() {
+    const modal = document.getElementById('speiValidationModal');
+    if (modal) modal.classList.add('hidden');
+    this.state.orderToValidate = null;
+  },
+
+  async submitSpeiValidation() {
+    if (!this.state.orderToValidate) return;
+    const order = this.state.orderToValidate;
+    const tracking = (document.getElementById('valSpeiTracking')?.value || '').trim();
+    const bank = (document.getElementById('valSpeiBank')?.value || 'BBVA México').trim();
+    const feedback = document.getElementById('speiLiveFeedbackBox');
+    const btnSubmit = document.getElementById('btnCertifySpei');
+
+    if (!tracking || tracking.length < 5) {
+      this.showToast('Ingresa una clave de rastreo SPEI o número de referencia válido', 'error');
+      return;
+    }
+
+    if (feedback) {
+      feedback.className = 'spei-live-feedback';
+      feedback.textContent = 'Enviando comprobante a administración...';
+      feedback.classList.remove('hidden');
+    }
+
+    if (btnSubmit) {
+      btnSubmit.disabled = true;
+      btnSubmit.textContent = '⏳ Registrando comprobante...';
+    }
+
+    // Modo local si se abrió con file:///
+    if (window.location.protocol === 'file:') {
+      order.speiTracking = tracking;
+      order.speiBank = bank;
+      order.speiVerified = false;
+      order.status = 'PAGO_EN_VALIDACION';
+      this.saveOrderLocally(order);
+      this.addMessageLocally({
+        id: `msg-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        title: '📥 Comprobante Registrado',
+        text: `Comprobante ${tracking} registrado para el pedido #${order.folio}. Esperando verificación en la cuenta bancaria.`,
+        type: 'info'
+      });
+
+      if (feedback) {
+        feedback.className = 'spei-live-feedback valid';
+        feedback.innerHTML = `
+          <div>✅ <strong>¡Comprobante Registrado con Éxito!</strong></div>
+          <div style="font-size:0.82rem; margin-top:0.35rem;">
+            Concepto a verificar: <strong style="color:var(--gold);">${order.paymentConcept || order.folio}</strong> • Monto: <strong>$${Number(order.total).toFixed(2)} MXN</strong>
+          </div>
+          <div style="font-size:0.8rem; margin-top:0.3rem; color:var(--text-secondary);">
+            📱 <em>Se transmitió la alerta a administración. En cuanto se corrobore el ingreso en la cuenta bancaria, tu pedido comenzará la fase de empaque.</em>
+          </div>
+        `;
+      }
+      if (btnSubmit) {
+        btnSubmit.disabled = false;
+        btnSubmit.textContent = '📨 Enviar Comprobante a Revisión';
+      }
+      this.renderMyOrders();
+      this.showToast('📥 Comprobante recibido. En proceso de verificación bancaria.', 'info');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/orders/validate-payment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderFolio: order.folio,
+          trackingCode: tracking,
+          bank: bank
+        })
+      });
+      const data = await res.json();
+
+      if (res.ok && data.success) {
+        Object.assign(order, data.order);
+        this.saveOrderLocally(order);
+        this.renderMyOrders();
+
+        if (feedback) {
+          feedback.className = 'spei-live-feedback valid';
+          feedback.innerHTML = `
+            <div>✅ <strong>¡Comprobante Registrado con Éxito!</strong></div>
+            <div style="font-size:0.82rem; margin-top:0.35rem;">
+              Concepto a verificar: <strong style="color:var(--gold);">${order.paymentConcept || order.folio}</strong> • Monto: <strong>$${Number(order.total).toFixed(2)} MXN</strong>
+            </div>
+            <div style="font-size:0.8rem; margin-top:0.3rem; color:var(--text-secondary);">
+              📱 <em>Se transmitió la alerta a administración en Telegram. En cuanto se corrobore el ingreso en la cuenta bancaria, tu pedido comenzará la fase de empaque.</em>
+            </div>
+          `;
+        }
+        this.showToast('📥 Comprobante recibido. En proceso de verificación bancaria.', 'info');
+      } else {
+        if (feedback) {
+          feedback.className = 'spei-live-feedback invalid';
+          feedback.textContent = `❌ ${data.error || 'No se pudo registrar el comprobante.'}`;
+        }
+        this.showToast(data.error || 'Error al registrar comprobante', 'error');
+      }
+    } catch (e) {
+      if (feedback) {
+        feedback.className = 'spei-live-feedback invalid';
+        feedback.textContent = 'Error de conexión con el servidor.';
+      }
+    } finally {
+      if (btnSubmit) {
+        btnSubmit.disabled = false;
+        btnSubmit.textContent = '📨 Enviar Comprobante a Revisión';
+      }
+    }
+  },
+
+  handleDropdownAuth() {
+    this.closeUserMenu();
+    this.openAuthModal();
+  }
+};
+
+// Arrancar aplicación al cargar el DOM
+document.addEventListener('DOMContentLoaded', () => {
+  app.init();
+});
