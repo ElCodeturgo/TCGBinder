@@ -1,0 +1,12 @@
+{
+  "name": "tcgbinder-vercel",
+  "version": "3.0.0",
+  "description": "TCGBinder - Plataforma de Venta de Cartas Sueltas TCG, Subastas y Sincronización con Google Sheets y Telegram",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.x"
+  }
+}
