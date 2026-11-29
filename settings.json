@@ -1,0 +1,33 @@
+{
+  "storeName": "TCGBinder Tuxtepec Central",
+  "storeOriginCP": "68314",
+  "storeAddress": "San Juan Bautista Tuxtepec, Oaxaca C.P. 68314",
+  "storePhone": "+52 1 229 210 5146",
+  "exchangeRate": 20.5,
+  "telegram": {
+    "botToken": "9159740611:AAHd7Ue710lF7qWuSUVGQ_cU6iBCLlXS5jc",
+    "chatId": "-5397611658",
+    "enabled": true
+  },
+  "bankInfo": {
+    "bank": "Mercado Pago",
+    "beneficiary": "Francisco Javier Cid Condado",
+    "clabe": "722969010726259463",
+    "debitCard": "4152 3138 1234 5678"
+  },
+  "adminUsers": [
+    {
+      "email": "cesarvallejo2204@gmail.com",
+      "password": "tcgbinder01",
+      "name": "César Vallejo",
+      "mustChangePassword": true
+    },
+    {
+      "email": "pako032@gmail.com",
+      "password": "Sibrel032",
+      "name": "Francisco Cid",
+      "mustChangePassword": false
+    }
+  ],
+  "googleSheetWebhookUrl": ""
+}

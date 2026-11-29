@@ -1297,7 +1297,7 @@ const app = {
     }
 
     // Modo directo / de desarrollo si aún no se han pegado las credenciales de Firebase
-    const testEmail = prompt('🔥 [Google Sign-In]: Ingresa tu correo de Google para identificarte (puedes usar cualquier cuenta de cliente, o cesarvallejo2204@gmail.com / pako032@gmail.com):', 'cliente@gmail.com');
+    const testEmail = prompt('🔥 [Google Sign-In]: Ingresa tu correo de Google para identificarte:', 'ejemplo@gmail.com');
     if (!testEmail) return;
 
     if (window.location.protocol === 'file:') {
@@ -1369,55 +1369,94 @@ const app = {
     const email = document.getElementById('adminEmail')?.value.trim();
     const password = document.getElementById('adminPass')?.value.trim();
     const cleanEmail = (email || '').toLowerCase().trim();
+    const safeAdminKey = cleanEmail.replace(/[@.]/g, '_');
 
-    const allowedAdmins = ['cesarvallejo2204@gmail.com', 'pako032@gmail.com'];
-    if (!allowedAdmins.includes(cleanEmail)) {
-      this.showToast('Acceso denegado: este correo no tiene permisos de administrador en TCGBinder.', 'error');
-      return;
-    }
+    const verifyViaFirebase = async () => {
+      try {
+        const fbRes = await fetch(`https://tcgbinderdb-default-rtdb.firebaseio.com/config/adminUsers/${safeAdminKey}.json`);
+        if (!fbRes.ok) return null;
+        const adminData = await fbRes.json();
+        if (!adminData || !adminData.email) return { denied: true };
+        if (adminData.password !== password) return { wrongPass: true };
+        return {
+          ok: true,
+          mustChangePassword: Boolean(adminData.mustChangePassword || adminData.password === 'tcgbinder01'),
+          user: {
+            name: adminData.name || 'Administrador',
+            email: adminData.email,
+            role: 'admin'
+          }
+        };
+      } catch (_) {
+        return null;
+      }
+    };
 
-    if (window.location.protocol === 'file:') {
-      const isPassMatch = password === 'tcgbinder01' || password.length >= 6;
-      if (!isPassMatch) {
-        this.showToast('Contraseña de administrador incorrecta.', 'error');
+    try {
+      if (window.location.protocol !== 'file:') {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role: 'admin', email: cleanEmail, password })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.mustChangePassword) {
+            this.closeAuthModal();
+            this.openChangePasswordModal(cleanEmail, password);
+            return;
+          }
+          this.state.currentUser = { ...data.user, role: 'admin' };
+          this.closeAuthModal();
+          this.updateUserInterface();
+          this.showToast(`👑 Bienvenido al Panel de Administrador, ${data.user.name}.`);
+          this.openAdminModal();
+          return;
+        }
+        // Si el backend rechazó, verificamos contra Firebase RTDB por si las credenciales ya se actualizaron en la nube
+        const fbCheck = await verifyViaFirebase();
+        if (fbCheck && fbCheck.ok) {
+          if (fbCheck.mustChangePassword) {
+            this.closeAuthModal();
+            this.openChangePasswordModal(cleanEmail, password);
+            return;
+          }
+          this.state.currentUser = fbCheck.user;
+          this.closeAuthModal();
+          this.updateUserInterface();
+          this.showToast(`👑 Bienvenido al Panel de Administrador, ${fbCheck.user.name}.`);
+          this.openAdminModal();
+          return;
+        }
+        let errMsg = 'Credenciales de administrador incorrectas.';
+        try { const errData = await res.json(); errMsg = errData.error || errMsg; } catch (_) {}
+        if (fbCheck && fbCheck.denied) errMsg = 'Acceso denegado: este correo no tiene permisos de administrador en TCGBinder.';
+        this.showToast(errMsg, 'error');
         return;
       }
-      if (password === 'tcgbinder01') {
-        this.openChangePasswordModal(email, password);
+    } catch (_) {}
+
+    // Fallback directo a Firebase RTDB (funciona incluso sin backend o en modo file://)
+    const fbCheck = await verifyViaFirebase();
+    if (fbCheck && fbCheck.ok) {
+      if (fbCheck.mustChangePassword) {
+        this.closeAuthModal();
+        this.openChangePasswordModal(cleanEmail, password);
         return;
       }
-      const adminName = cleanEmail.includes('cesar') ? 'César Vallejo' : 'Francisco Cid';
-      this.state.currentUser = { name: adminName, email: cleanEmail, role: 'admin' };
+      this.state.currentUser = fbCheck.user;
       this.closeAuthModal();
       this.updateUserInterface();
-      this.showToast(`👑 Bienvenido al Panel de Administrador, ${adminName}.`);
+      this.showToast(`👑 Bienvenido al Panel de Administrador, ${fbCheck.user.name}.`);
       this.openAdminModal();
       return;
     }
-
-    try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role: 'admin', email: cleanEmail, password })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        if (data.mustChangePassword) {
-          this.closeAuthModal();
-          this.openChangePasswordModal(cleanEmail, password);
-          return;
-        }
-        this.state.currentUser = { ...data.user, role: 'admin' };
-        this.closeAuthModal();
-        this.updateUserInterface();
-        this.showToast(`👑 Bienvenido al Panel de Administrador, ${data.user.name}.`);
-        this.openAdminModal();
-      } else {
-        this.showToast(data.error || 'Credenciales de administrador incorrectas', 'error');
-      }
-    } catch (e) {
-      this.showToast('Error al conectar con el servidor', 'error');
+    if (fbCheck && fbCheck.denied) {
+      this.showToast('Acceso denegado: este correo no tiene permisos de administrador en TCGBinder.', 'error');
+    } else if (fbCheck && fbCheck.wrongPass) {
+      this.showToast('Contraseña de administrador incorrecta.', 'error');
+    } else {
+      this.showToast('Error al conectar con el servidor de autenticación.', 'error');
     }
   },
 
@@ -1610,7 +1649,33 @@ const app = {
     });
 
     if (subtab === 'bank') this.loadAdminBankInfo();
+    if (subtab === 'telegram') this.loadAdminTelegramConfig();
     if (subtab === 'orders') this.loadAdminOrders();
+  },
+
+  async loadAdminTelegramConfig() {
+    const tokenInput = document.getElementById('tgBotToken');
+    const chatInput = document.getElementById('tgChatId');
+    try {
+      let tg = null;
+      if (window.location.protocol !== 'file:') {
+        const res = await fetch('/api/telegram/config');
+        if (res.ok) {
+          const data = await res.json();
+          tg = data.telegram || null;
+        }
+      }
+      if (!tg) {
+        const fbRes = await fetch('https://tcgbinderdb-default-rtdb.firebaseio.com/config/settings/telegram.json');
+        if (fbRes.ok) tg = await fbRes.json();
+      }
+      if (tg) {
+        if (tokenInput && tg.botToken) tokenInput.value = tg.botToken;
+        if (chatInput && tg.chatId) chatInput.value = tg.chatId;
+      }
+    } catch (e) {
+      console.warn('Error al cargar config Telegram desde Firebase:', e);
+    }
   },
 
   async loadAdminBankInfo() {

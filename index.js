@@ -1,0 +1,1954 @@
+// TCGBinder — Servidor Oficial de Comercio Electrónico TCG
+// Origen de Despacho: San Juan Bautista Tuxtepec, Oaxaca (C.P. 68314)
+// Teléfono: +52 1 229 210 5146
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const https = require('https');
+const url = require('url');
+
+const PORT = process.env.PORT || 3000;
+const STORE_CP = '68314'; // Bodega Central Tuxtepec, Oaxaca
+const DEFAULT_USD_TO_MXN = 20.50;
+
+const ROOT_DIR = process.cwd();
+const DATA_DIR = fs.existsSync(path.join(ROOT_DIR, 'data'))
+  ? path.join(ROOT_DIR, 'data')
+  : (fs.existsSync(path.join(__dirname, 'data'))
+      ? path.join(__dirname, 'data')
+      : path.join(__dirname, '..', 'data'));
+
+const PUBLIC_DIR = fs.existsSync(path.join(ROOT_DIR, 'public'))
+  ? path.join(ROOT_DIR, 'public')
+  : (fs.existsSync(path.join(__dirname, 'public'))
+      ? path.join(__dirname, 'public')
+      : path.join(__dirname, '..', 'public'));
+
+if (!fs.existsSync(DATA_DIR)) {
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) {}
+}
+
+const INVENTORY_FILE = path.join(DATA_DIR, 'inventory.json');
+const AUCTIONS_FILE = path.join(DATA_DIR, 'auctions.json');
+const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
+const QUOTES_FILE = path.join(DATA_DIR, 'quotes.json');
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const TELEGRAM_LOGS_FILE = path.join(DATA_DIR, 'telegram_logs.json');
+
+// --- Carga y guardado de datos auxiliares con compatibilidad Serverless (/tmp) ---
+function findDataFile(filename) {
+  const candidates = [
+    path.join('/tmp', filename),
+    path.join(ROOT_DIR, 'data', filename),
+    path.join(__dirname, 'data', filename),
+    path.join(__dirname, '..', 'data', filename),
+    path.join(ROOT_DIR, filename)
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) {
+      try {
+        if (fs.statSync(c).isFile()) return c;
+      } catch (_) {}
+    }
+  }
+  return null;
+}
+
+function loadJSON(filePath, defaultVal) {
+  try {
+    const filename = path.basename(filePath);
+    const existing = findDataFile(filename);
+    if (existing) {
+      return JSON.parse(fs.readFileSync(existing, 'utf-8'));
+    }
+    if (fs.existsSync(filePath)) {
+      return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    }
+  } catch (e) {
+    console.error(`Error loading ${filePath}:`, e.message);
+  }
+  return defaultVal;
+}
+
+function saveJSON(filePath, data) {
+  const filename = path.basename(filePath);
+  // 1. Guardar en /tmp (funciona en Vercel Serverless)
+  try {
+    const tmpPath = path.join('/tmp', filename);
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
+  } catch (_) {}
+
+  // 2. Guardar en disco persistente (funciona en local/servidor dedicado)
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+  } catch (_) {
+    // En Vercel lanzará EROFS porque los archivos desplegados son de sólo lectura
+  }
+}
+
+const FIREBASE_DB_HOST = 'tcgbinderdb-default-rtdb.firebaseio.com';
+const DEFAULT_TELEGRAM_TOKEN = '9159740611:AAHd7Ue710lF7qWuSUVGQ_cU6iBCLlXS5jc';
+const DEFAULT_TELEGRAM_CHAT_ID = '-5397611658';
+
+function firebaseRequest(method, fbPath, data = null) {
+  return new Promise((resolve) => {
+    const body = data !== null ? JSON.stringify(data) : null;
+    const options = {
+      hostname: FIREBASE_DB_HOST,
+      port: 443,
+      path: fbPath,
+      method,
+      headers: body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}
+    };
+    const req = https.request(options, (res) => {
+      let raw = '';
+      res.on('data', c => raw += c);
+      res.on('end', () => {
+        try { resolve(JSON.parse(raw)); } catch (_) { resolve(null); }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.setTimeout(5000, () => { try { req.destroy(); } catch (_) {} resolve(null); });
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+// Configuración inicial de la tienda y bot
+let settings = loadJSON(SETTINGS_FILE, {
+  storeName: 'TCGBinder Tuxtepec Central',
+  storeOriginCP: STORE_CP,
+  storeAddress: 'San Juan Bautista Tuxtepec, Oaxaca C.P. 68314',
+  storePhone: '+52 1 229 210 5146',
+  exchangeRate: DEFAULT_USD_TO_MXN,
+  telegram: {
+    botToken: process.env.TELEGRAM_BOT_TOKEN || DEFAULT_TELEGRAM_TOKEN,
+    chatId: process.env.TELEGRAM_CHAT_ID || DEFAULT_TELEGRAM_CHAT_ID,
+    enabled: true
+  },
+  bankInfo: {
+    bank: 'Mercado Pago',
+    beneficiary: 'Francisco Javier Cid Condado',
+    clabe: '722969010726259463',
+    debitCard: '4152 3138 1234 5678'
+  },
+  adminUsers: [
+    {
+      email: 'cesarvallejo2204@gmail.com',
+      password: 'tcgbinder01',
+      name: 'César Vallejo',
+      mustChangePassword: true
+    },
+    {
+      email: 'pako032@gmail.com',
+      password: 'Sibrel032',
+      name: 'Francisco Cid',
+      mustChangePassword: false
+    }
+  ]
+});
+
+// Asegurar que adminUsers siempre exista y tenga los administradores oficiales
+if (!settings.adminUsers || !Array.isArray(settings.adminUsers) || settings.adminUsers.length === 0) {
+  settings.adminUsers = [
+    { email: 'cesarvallejo2204@gmail.com', password: 'tcgbinder01', name: 'César Vallejo', mustChangePassword: true },
+    { email: 'pako032@gmail.com', password: 'Sibrel032', name: 'Francisco Cid', mustChangePassword: false }
+  ];
+}
+if (!settings.telegram) settings.telegram = { botToken: DEFAULT_TELEGRAM_TOKEN, chatId: DEFAULT_TELEGRAM_CHAT_ID, enabled: true };
+if (!settings.telegram.botToken) settings.telegram.botToken = DEFAULT_TELEGRAM_TOKEN;
+if (!settings.telegram.chatId) settings.telegram.chatId = DEFAULT_TELEGRAM_CHAT_ID;
+
+// Variables de entorno (útil para Vercel Environment Variables)
+if (process.env.TELEGRAM_BOT_TOKEN) settings.telegram.botToken = process.env.TELEGRAM_BOT_TOKEN;
+if (process.env.TELEGRAM_CHAT_ID) settings.telegram.chatId = process.env.TELEGRAM_CHAT_ID;
+if (process.env.GOOGLE_SHEET_WEBHOOK_URL) settings.googleSheetWebhookUrl = process.env.GOOGLE_SHEET_WEBHOOK_URL;
+
+let lastFirebaseConfigSync = 0;
+async function syncConfigFromFirebase(force = false) {
+  const now = Date.now();
+  if (!force && (now - lastFirebaseConfigSync) < 15000) return settings;
+  const fbConfig = await firebaseRequest('GET', '/config.json');
+  if (fbConfig && typeof fbConfig === 'object') {
+    if (fbConfig.settings && typeof fbConfig.settings === 'object') {
+      if (fbConfig.settings.telegram) {
+        settings.telegram = {
+          botToken: fbConfig.settings.telegram.botToken || settings.telegram.botToken || DEFAULT_TELEGRAM_TOKEN,
+          chatId: fbConfig.settings.telegram.chatId || settings.telegram.chatId || DEFAULT_TELEGRAM_CHAT_ID,
+          enabled: fbConfig.settings.telegram.enabled !== false
+        };
+      }
+      if (fbConfig.settings.bankInfo) {
+        settings.bankInfo = { ...settings.bankInfo, ...fbConfig.settings.bankInfo };
+      }
+      if (fbConfig.settings.exchangeRate) {
+        settings.exchangeRate = Number(fbConfig.settings.exchangeRate) || settings.exchangeRate;
+      }
+      if (fbConfig.settings.storeName) settings.storeName = fbConfig.settings.storeName;
+    }
+    if (fbConfig.adminUsers && typeof fbConfig.adminUsers === 'object') {
+      const list = Array.isArray(fbConfig.adminUsers)
+        ? fbConfig.adminUsers
+        : Object.values(fbConfig.adminUsers);
+      if (list.length > 0) {
+        settings.adminUsers = list.filter(a => a && a.email);
+      }
+    }
+    lastFirebaseConfigSync = now;
+  }
+  if (!settings.telegram.botToken) settings.telegram.botToken = DEFAULT_TELEGRAM_TOKEN;
+  if (!settings.telegram.chatId) settings.telegram.chatId = DEFAULT_TELEGRAM_CHAT_ID;
+  return settings;
+}
+syncConfigFromFirebase(true);
+
+// Inicializar Subastas si no existen
+let auctions = loadJSON(AUCTIONS_FILE, [
+  {
+    id: 'auc-rad-001',
+    cardId: 'rad-001-167-foil',
+    cardName: 'Amateur Demolitionist (Holo Foil)',
+    code: 'RAD-001/167',
+    tcg: 'Riftbound',
+    rarity: 'Common',
+    finish: 'Foil',
+    domain: 'Fury',
+    condition: 'Near Mint (NM)',
+    imageUrl: '',
+    startingBid: 25.00,
+    currentBid: 35.00,
+    minIncrement: 5.00,
+    bidCount: 3,
+    status: 'active', // active, ended, cancelled
+    endTime: new Date(Date.now() + 36 * 3600 * 1000).toISOString(), // 36 horas
+    highestBidder: 'InvocadorOaxaca',
+    history: [
+      { user: 'Coleccionista_99', amount: 25.00, time: new Date(Date.now() - 5 * 3600 * 1000).toISOString() },
+      { user: 'RiftMaster', amount: 30.00, time: new Date(Date.now() - 3 * 3600 * 1000).toISOString() },
+      { user: 'InvocadorOaxaca', amount: 35.00, time: new Date(Date.now() - 1 * 3600 * 1000).toISOString() }
+    ]
+  }
+]);
+
+// Cargar inventario inicial
+let inventory = loadJSON(INVENTORY_FILE, []);
+
+// Asegurar que las cartas en subasta tengan inAuction: true
+auctions.forEach(auc => {
+  if (auc.status === 'active') {
+    const card = inventory.find(c => c.id === auc.cardId);
+    if (card) {
+      card.inAuction = true;
+    }
+  }
+});
+
+let orders = loadJSON(ORDERS_FILE, []);
+let quotes = loadJSON(QUOTES_FILE, []);
+let telegramLogs = loadJSON(TELEGRAM_LOGS_FILE, []);
+
+// --- Cotizador Mexpost y Estafeta (Origen 68314) ---
+function quoteShippingFromTuxtepec(destCP, weightKg = 0.5) {
+  const cleanCP = String(destCP || '').trim().padStart(5, '0');
+  const prefix2 = cleanCP.substring(0, 2);
+  const pNum = parseInt(prefix2, 10);
+
+  // Zona 1: Local / Regional (Oaxaca 68-71, Veracruz 91-96, Puebla 72-75)
+  if (pNum >= 68 && pNum <= 75 || pNum >= 91 && pNum <= 96) {
+    return {
+      destinationCP: cleanCP,
+      zone: 'Regional / Sureste Cercano',
+      quotes: [
+        {
+          id: 'mexpost-standard',
+          carrier: 'Mexpost (Correos de México)',
+          service: 'Servicio Postal Registrado / Mexpost',
+          deliveryDays: '3 a 6 días hábiles',
+          price: 75.00,
+          description: 'Entrega económica oficial con guía de rastreo Sepomex.'
+        },
+        {
+          id: 'estafeta-terrestre',
+          carrier: 'Estafeta',
+          service: 'Estafeta Terrestre Express',
+          deliveryDays: '1 a 3 días hábiles',
+          price: 155.00,
+          description: 'Servicio prioritario garantizado con recolección directa.'
+        }
+      ]
+    };
+  }
+
+  // Zona 2: Centro & Bajío (CDMX 00-19, Edomex 50-57, Hidalgo 42-43, Morelos 62, Querétaro 76, Guanajuato 36-38)
+  if ((pNum >= 0 && pNum <= 19) || (pNum >= 50 && pNum <= 57) || (pNum >= 42 && pNum <= 43) || pNum === 62 || pNum === 76 || (pNum >= 36 && pNum <= 38)) {
+    return {
+      destinationCP: cleanCP,
+      zone: 'Centro y Bajío',
+      quotes: [
+        {
+          id: 'mexpost-standard',
+          carrier: 'Mexpost (Correos de México)',
+          service: 'Servicio Postal Mexpost Nacional',
+          deliveryDays: '4 a 7 días hábiles',
+          price: 89.00,
+          description: 'Económico y seguro a cualquier código postal del país.'
+        },
+        {
+          id: 'estafeta-terrestre',
+          carrier: 'Estafeta',
+          service: 'Estafeta Terrestre Express',
+          deliveryDays: '2 a 3 días hábiles',
+          price: 185.00,
+          description: 'Alta velocidad con seguro de extravío incluido.'
+        }
+      ]
+    };
+  }
+
+  // Zona 3: Occidente y Golfo / Sur Profundo (Jalisco 44-49, Michoacán 58-61, Chiapas 29-30, Tabasco 86)
+  if ((pNum >= 44 && pNum <= 49) || (pNum >= 58 && pNum <= 61) || (pNum >= 29 && pNum <= 30) || pNum === 86) {
+    return {
+      destinationCP: cleanCP,
+      zone: 'Occidente y Golfo',
+      quotes: [
+        {
+          id: 'mexpost-standard',
+          carrier: 'Mexpost (Correos de México)',
+          service: 'Mexpost Estándar',
+          deliveryDays: '5 a 8 días hábiles',
+          price: 98.00,
+          description: 'Rastreo nacional en línea vía Correos de México.'
+        },
+        {
+          id: 'estafeta-terrestre',
+          carrier: 'Estafeta',
+          service: 'Estafeta Terrestre Express',
+          deliveryDays: '2 a 4 días hábiles',
+          price: 205.00,
+          description: 'Servicio courier premium con acuse de recibo.'
+        }
+      ]
+    };
+  }
+
+  // Zona 4: Norte & Península (Nuevo León 64-67, Coahuila 25-27, Chihuahua 31-33, Sonora 83-85, Yucatán 97, Quintana Roo 77)
+  if ((pNum >= 64 && pNum <= 67) || (pNum >= 25 && pNum <= 27) || (pNum >= 31 && pNum <= 33) || (pNum >= 83 && pNum <= 85) || pNum === 97 || pNum === 77) {
+    return {
+      destinationCP: cleanCP,
+      zone: 'Norte y Península',
+      quotes: [
+        {
+          id: 'mexpost-standard',
+          carrier: 'Mexpost (Correos de México)',
+          service: 'Mexpost Nacional Distante',
+          deliveryDays: '5 a 9 días hábiles',
+          price: 115.00,
+          description: 'Cobertura a toda la república mexicana.'
+        },
+        {
+          id: 'estafeta-terrestre',
+          carrier: 'Estafeta',
+          service: 'Estafeta Terrestre Nacional',
+          deliveryDays: '3 a 5 días hábiles',
+          price: 235.00,
+          description: 'Rastreo satelital punto a punto.'
+        }
+      ]
+    };
+  }
+
+  // Zona 5: Fronteras Extremas / Zona Extendida (Baja California 21-22, BCS 23)
+  return {
+    destinationCP: cleanCP,
+    zone: 'Nacional / Zona Extendida',
+    quotes: [
+      {
+        id: 'mexpost-standard',
+        carrier: 'Mexpost (Correos de México)',
+        service: 'Mexpost Nacional Zona Fronteriza',
+        deliveryDays: '6 a 10 días hábiles',
+        price: 135.00,
+        description: 'La opción más económica para penínsulas y zonas lejanas.'
+      },
+      {
+        id: 'estafeta-terrestre',
+        carrier: 'Estafeta',
+        service: 'Estafeta Terrestre Zona Extendida',
+        deliveryDays: '3 a 6 días hábiles',
+        price: 265.00,
+        description: 'Entrega en domicilio garantizada con Estafeta.'
+      }
+    ]
+  };
+}
+
+// --- Envío de Notificaciones a Telegram Bot ---
+function sendTelegramTextMessage(htmlText, inlineKeyboard = null, targetChatId = null) {
+  const token = settings.telegram.botToken;
+  const chatId = targetChatId || settings.telegram.chatId;
+
+  const logEntry = {
+    timestamp: new Date().toISOString(),
+    recipientChatId: chatId || 'NO_CONFIGURADO',
+    sentToLiveAPI: false,
+    messagePreview: htmlText
+  };
+
+  if (!token || !chatId) {
+    logEntry.status = 'PENDING_CONFIG';
+    logEntry.note = 'Bot Token o Chat ID no configurados aún en settings.json';
+    telegramLogs.unshift(logEntry);
+    if (telegramLogs.length > 50) telegramLogs.pop();
+    saveJSON(TELEGRAM_LOGS_FILE, telegramLogs);
+    return Promise.resolve({ success: true, simulated: true });
+  }
+
+  const payload = {
+    chat_id: chatId,
+    text: htmlText,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true
+  };
+  if (inlineKeyboard && Array.isArray(inlineKeyboard)) {
+    payload.reply_markup = { inline_keyboard: inlineKeyboard };
+  }
+
+  return new Promise((resolve) => {
+    const postData = JSON.stringify(payload);
+    const options = {
+      hostname: 'api.telegram.org',
+      port: 443,
+      path: `/bot${token}/sendMessage`,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(postData)
+      }
+    };
+
+    const req = https.request(options, (res) => {
+      let body = '';
+      res.on('data', chunk => body += chunk);
+      res.on('end', () => {
+        let respData = {};
+        try { respData = JSON.parse(body); } catch (e) {}
+        logEntry.sentToLiveAPI = true;
+        logEntry.httpStatus = res.statusCode;
+        logEntry.apiResponse = respData;
+        telegramLogs.unshift(logEntry);
+        if (telegramLogs.length > 50) telegramLogs.pop();
+        saveJSON(TELEGRAM_LOGS_FILE, telegramLogs);
+        resolve({ success: res.statusCode === 200, data: respData });
+      });
+    });
+
+    req.on('error', (err) => {
+      logEntry.error = err.message;
+      telegramLogs.unshift(logEntry);
+      saveJSON(TELEGRAM_LOGS_FILE, telegramLogs);
+      resolve({ success: false, error: err.message });
+    });
+
+    req.write(postData);
+    req.end();
+  });
+}
+
+function answerCallbackQuery(callbackQueryId, text = '') {
+  const token = settings.telegram.botToken;
+  if (!token || !callbackQueryId) return;
+  const postData = JSON.stringify({ callback_query_id: callbackQueryId, text });
+  const options = {
+    hostname: 'api.telegram.org',
+    port: 443,
+    path: `/bot${token}/answerCallbackQuery`,
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(postData)
+    }
+  };
+  const req = https.request(options, () => {});
+  req.on('error', () => {});
+  req.write(postData);
+  req.end();
+}
+
+function syncOrderToFirebase(order) {
+  if (!order || !order.folio) return;
+  const postData = JSON.stringify(order);
+  const options = {
+    hostname: 'tcgbinderdb-default-rtdb.firebaseio.com',
+    port: 443,
+    path: `/orders/${order.folio}.json`,
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(postData)
+    }
+  };
+  const req = https.request(options, () => {});
+  req.on('error', () => {});
+  req.write(postData);
+  req.end();
+}
+
+function syncOrderUpdateToFirebase(folio, status, extra = {}) {
+  if (!folio) return;
+  const postData = JSON.stringify({ status, updatedAt: new Date().toISOString(), ...extra });
+  const options = {
+    hostname: 'tcgbinderdb-default-rtdb.firebaseio.com',
+    port: 443,
+    path: `/orders/${folio}.json`,
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(postData)
+    }
+  };
+  const req = https.request(options, () => {});
+  req.on('error', () => {});
+  req.write(postData);
+  req.end();
+}
+
+function restoreOrderStockInFirebase(items) {
+  if (!Array.isArray(items) || items.length === 0) return;
+  items.forEach((item) => {
+    const safeKey = String(item.id || item.code || '').replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
+    if (!safeKey) return;
+    const qty = parseInt(item.quantity, 10) || 1;
+    https.get(`https://tcgbinderdb-default-rtdb.firebaseio.com/inventory/${safeKey}.json`, (res) => {
+      let body = '';
+      res.on('data', c => body += c);
+      res.on('end', () => {
+        try {
+          const card = JSON.parse(body);
+          if (!card || typeof card !== 'object') return;
+          const copies = Array.isArray(card.vendorCopies) && card.vendorCopies.length > 0
+            ? card.vendorCopies
+            : [{ vendor: card.vendedor || 'Cesar', quantity: parseInt(card.stock, 10) || 0, dateAdded: new Date().toISOString() }];
+          copies[0].quantity = (parseInt(copies[0].quantity, 10) || 0) + qty;
+          const newStock = copies.reduce((s, cp) => s + (parseInt(cp.quantity, 10) || 0), 0);
+          const patchData = JSON.stringify({
+            stock: newStock,
+            vendorCopies: copies,
+            updatedAt: new Date().toISOString()
+          });
+          const req = https.request({
+            hostname: 'tcgbinderdb-default-rtdb.firebaseio.com',
+            port: 443,
+            path: `/inventory/${safeKey}.json`,
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(patchData) }
+          }, () => {});
+          req.on('error', () => {});
+          req.write(patchData);
+          req.end();
+        } catch (_) {}
+      });
+    }).on('error', () => {});
+  });
+}
+
+function updateOrderStatus(folio, action, reason = '') {
+  const cleanFolio = (folio || '').replace(/^#/, '').trim().toUpperCase();
+  const order = orders.find(o => o.folio.toUpperCase() === cleanFolio || o.folio.toUpperCase().includes(cleanFolio));
+  if (!order) return { success: false, error: `Pedido ${folio} no encontrado.` };
+
+  const act = (action || '').toLowerCase().trim();
+  order.messages = order.messages || [];
+
+  if (act === 'validado' || act === 'aprobado' || act === 'confirmado' || act === 'autorizado') {
+    order.status = 'EN_PREPARACION';
+    order.validatedAt = new Date().toISOString();
+    order.messages.unshift({
+      id: `msg-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      title: '🎉 ¡Pago Validado con Éxito!',
+      text: `Tu comprobante para el pedido #${order.folio} por $${Number(order.total).toFixed(2)} MXN ha sido certificado y confirmado por el equipo de TCGBinder Tuxtepec. Tus cartas han entrado a fase de preparación y empaque en bodega.`,
+      type: 'success'
+    });
+    saveJSON(ORDERS_FILE, orders);
+    syncOrderUpdateToFirebase(order.folio, 'EN_PREPARACION');
+
+    sendTelegramTextMessage(`✅ <b>PEDIDO #${order.folio} VALIDADO</b>\n━━━━━━━━━━━━━━━━━━━━━━\n👤 <b>Cliente:</b> ${order.customerName}\n💰 <b>Total:</b> $${Number(order.total).toFixed(2)} MXN\n📦 <b>Estado:</b> EN PREPARACIÓN EN BODEGA TUXTEPEC\n📱 <i>Se notificó al cliente en la web en "Mis Pedidos".</i>`);
+    return { success: true, order, message: `Pedido #${order.folio} validado exitosamente.` };
+  }
+
+  if (act === 'rechazado' || act === 'cancelado') {
+    order.status = 'PAGO_RECHAZADO';
+    order.rejectedAt = new Date().toISOString();
+    order.rejectionReason = reason || 'No se localizó la transferencia en Banxico CEP';
+
+    // Regresar inventario a bodega
+    for (const item of (order.items || [])) {
+      const card = inventory.find(c => c.id === item.id);
+      if (card) {
+        card.stock += (item.quantity || 1);
+      }
+    }
+    saveJSON(INVENTORY_FILE, inventory);
+    syncDeductionToGoogleSheet(order.items, true);
+
+    order.messages.unshift({
+      id: `msg-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      title: '⚠️ Comprobante de Pago Rechazado',
+      text: `El pago para el pedido #${order.folio} no pudo ser validado (${order.rejectionReason}). Las cartas fueron reincorporadas al inventario de bodega. Por favor contáctanos por WhatsApp al +52 1 229 210 5146 si crees que se trata de un error.`,
+      type: 'error'
+    });
+    saveJSON(ORDERS_FILE, orders);
+    restoreOrderStockInFirebase(order.items);
+    syncOrderUpdateToFirebase(order.folio, 'CANCELADO', { stockReturned: true });
+
+    sendTelegramTextMessage(`❌ <b>PEDIDO #${order.folio} RECHAZADO</b>\n━━━━━━━━━━━━━━━━━━━━━━\n👤 <b>Cliente:</b> ${order.customerName}\n⚠️ <b>Motivo:</b> ${order.rejectionReason}\n📦 <b>Inventario:</b> Cartas devueltas al stock de bodega automáticamente.`);
+    return { success: true, order, message: `Pedido #${order.folio} rechazado e inventario restablecido.` };
+  }
+
+  if (act === 'entregado' || act === 'enviado') {
+    order.status = act === 'entregado' ? 'ENTREGADO' : 'ENVIADO';
+    order.messages.unshift({
+      id: `msg-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      title: act === 'entregado' ? '📦 ¡Pedido Entregado en Tienda!' : '🚚 ¡Pedido Enviado en Camino!',
+      text: `Tu pedido #${order.folio} ha sido ${act === 'entregado' ? 'entregado personalmente en bodega Tuxtepec' : 'despachado con número de guía oficial'}. ¡Gracias por confiar en TCGBinder!`,
+      type: 'info'
+    });
+    saveJSON(ORDERS_FILE, orders);
+    return { success: true, order };
+  }
+
+  return { success: false, error: `Acción '${action}' no reconocida.` };
+}
+
+function formatWhatsAppUrl(phone, text = '') {
+  let clean = (phone || '').replace(/\D/g, '');
+  if (clean.length === 10) clean = '521' + clean;
+  else if (clean.length === 12 && clean.startsWith('52')) clean = '521' + clean.slice(2);
+  return `https://wa.me/${clean}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
+}
+
+async function syncDeductionToGoogleSheet(items, isReturn = false) {
+  // Desactivado: la tienda opera 100% con Firebase Realtime Database y el PDV CRMTux.
+  return;
+}
+
+function sendTelegramNotification(order) {
+  const itemsSummary = (order.items || [])
+    .map(i => `• <b>${i.quantity || 1}x</b> ${i.name} (<i>${i.code || ''}</i>) - ${i.finish || 'Normal'} — $${(Number(i.unitPriceMXN || i.priceMXN || i.price || 0) * (i.quantity || 1)).toFixed(2)} MXN`)
+    .join('\n');
+
+  const isTransfer = order.paymentMethod === 'transfer' || order.status === 'PENDIENTE_PAGO_TRANSFERENCIA' || order.status === 'PENDIENTE_SPEI';
+
+  const paymentDetails = isTransfer
+    ? `🏦 <b>Forma de Pago:</b> Transferencia / Depósito SPEI\n🏷️ <b>Concepto a buscar en tu banco:</b> <code>${order.paymentConcept || 'N/A'}</code>\n💰 <b>Monto a Transferir:</b> $${Number(order.total || 0).toFixed(2)} MXN\n⏳ <b>Estado:</b> PAGO EN PROCESO (Esperando transferencia del cliente)`
+    : `💵 <b>Forma de Pago:</b> Efectivo contra entrega en tienda física (Bodega Tuxtepec)`;
+
+  const deliveryDetails = order.deliveryMethod === 'pickup'
+    ? `🏬 <b>Tipo de Entrega:</b> En Tienda Física Tuxtepec (C.P. 68314)\n🚚 <b>Costo de Envío:</b> $0.00 MXN`
+    : `📦 <b>Tipo de Envío:</b> A Domicilio (${order.carrier || 'Mexpost'})\n📍 <b>Destino:</b> C.P. ${order.destinationCP || 'N/A'}\n🏠 <b>Dirección:</b> ${order.shippingAddress || 'Acordar por chat'}\n🚚 <b>Costo de Envío:</b> $${Number(order.shippingCost || 0).toFixed(2)} MXN`;
+
+  const waMsg = `Hola ${order.customerName}, te escribimos de TCGBinder Tuxtepec sobre tu pedido #${order.folio} por $${Number(order.total || 0).toFixed(2)} MXN.`;
+  const waUrl = formatWhatsAppUrl(order.customerPhone, waMsg);
+
+  const htmlMessage = `
+⚡ <b>¡NUEVO PEDIDO REGISTRADO EN TCGBINDER!</b> ⚡
+━━━━━━━━━━━━━━━━━━━━━━
+📋 <b>Folio:</b> <code>#${order.folio}</code>
+📅 <b>Fecha:</b> ${new Date().toLocaleString('es-MX', { timeZone: 'America/Mexico_City' })}
+👤 <b>Cliente:</b> ${order.customerName}
+📱 <b>WhatsApp:</b> <a href="${waUrl}">${order.customerPhone}</a>
+✉️ <b>Correo:</b> ${order.customerEmail || 'No proporcionado'}
+
+${deliveryDetails}
+
+${paymentDetails}
+
+━━━━━━━━━━━━━━━━━━━━━━
+🃏 <b>CARTAS APARTADAS (Stock descontado en tiempo real):</b>
+${itemsSummary || '• 1x Carta seleccionada'}
+
+━━━━━━━━━━━━━━━━━━━━━━
+💵 <b>Subtotal Cartas:</b> $${Number(order.subtotal || 0).toFixed(2)} MXN
+🚚 <b>Envío:</b> $${Number(order.shippingCost || 0).toFixed(2)} MXN
+💰 <b>TOTAL:</b> <b>$${Number(order.total || 0).toFixed(2)} MXN</b>
+━━━━━━━━━━━━━━━━━━━━━━
+📍 <i>Bodega Origen: Tuxtepec, Oaxaca (C.P. 68314)</i>
+  `.trim();
+
+  const inlineKeyboard = [
+    [
+      { text: `✅ Pedido Autorizado (Mandar a PDV)`, callback_data: `auth_order_${order.folio}` },
+      { text: `❌ Rechazar`, callback_data: `reject_order_${order.folio}` }
+    ],
+    [
+      { text: `💬 Responder por WhatsApp a ${order.customerName}`, url: waUrl }
+    ]
+  ];
+
+  return sendTelegramTextMessage(htmlMessage, inlineKeyboard);
+}
+
+function sendQuoteTelegramNotification(quote) {
+  const inStockList = (quote.inStockCards || [])
+    .slice(0, 25)
+    .map(c => `• <b>${c.quantity || 1}x</b> ${c.name} (${c.section || 'Deck'}) — $${Number(c.itemTotalMXN || (c.unitPriceMXN * c.quantity) || 0).toFixed(2)} MXN`)
+    .join('\n');
+  const inStockMore = (quote.inStockCards || []).length > 25 ? `\n<i>... y ${(quote.inStockCards.length - 25)} cartas más disponibles en bodega</i>` : '';
+
+  const missingList = (quote.missingCards || [])
+    .slice(0, 30)
+    .map(c => `• <b>${c.quantity || 1}x</b> ${c.name} (${c.section || 'Deck'})`)
+    .join('\n');
+  const missingMore = (quote.missingCards || []).length > 30 ? `\n<i>... y ${(quote.missingCards.length - 30)} cartas faltantes más</i>` : '';
+
+  const waMsg = `Hola ${quote.customer.name}, recibimos tu cotización #${quote.folio} en TCGBinder Tuxtepec para la baraja "${quote.deckName}". Tenemos listas en existencia ${quote.summary.inStockCount} cartas ($${Number(quote.summary.totalTicket || 0).toFixed(2)} MXN) y sobre las ${quote.summary.outStockCount} cartas faltantes que buscas...`;
+  const waUrl = formatWhatsAppUrl(quote.customer.phone, waMsg);
+
+  const html = `
+📑 <b>¡NUEVA SOLICITUD DE COTIZACIÓN DE BARAJA!</b> 📑
+━━━━━━━━━━━━━━━━━━━━━━
+📋 <b>Folio:</b> <code>#${quote.folio}</code>
+📅 <b>Fecha:</b> ${new Date().toLocaleString('es-MX', { timeZone: 'America/Mexico_City' })}
+👤 <b>Cliente:</b> ${quote.customer.name}
+📱 <b>WhatsApp:</b> <a href="${waUrl}">${quote.customer.phone}</a>
+✉️ <b>Correo:</b> ${quote.customer.email || 'No proporcionado'}
+🃏 <b>Baraja:</b> <b>${quote.deckName || 'Baraja Rift Atlas'}</b>
+💬 <b>Notas del Cliente:</b> <i>${quote.notes || 'Sin notas adicionales'}</i>
+
+📊 <b>RESUMEN DE BARAJA:</b>
+• Total cartas solicitadas: <b>${quote.summary.totalCards}</b>
+• 🟢 Disponibles en bodega: <b>${quote.summary.inStockCount}</b> (Subtotal: <b>$${Number(quote.summary.totalTicket || 0).toFixed(2)} MXN</b>)
+• 🔴 Faltantes por conseguir: <b>${quote.summary.outStockCount}</b>
+
+━━━━━━━━━━━━━━━━━━━━━━
+🟢 <b>CARTAS EN EXISTENCIA EN BODEGA (${quote.summary.inStockCount}):</b>
+${inStockList || '• Ninguna en existencia inmediata'}${inStockMore}
+
+━━━━━━━━━━━━━━━━━━━━━━
+🔴 <b>CARTAS FALTANTES QUE SOLICITA EL CLIENTE (${quote.summary.outStockCount}):</b>
+${missingList || '• ¡Ninguna faltante! Mazo 100% completo en stock'}${missingMore}
+
+━━━━━━━━━━━━━━━━━━━━━━
+📍 <i>Toca el botón abajo para responder al cliente directamente por WhatsApp:</i>
+  `.trim();
+
+  const inlineKeyboard = [
+    [
+      { text: `💬 Responder por WhatsApp a ${quote.customer.name}`, url: waUrl }
+    ]
+  ];
+
+  return sendTelegramTextMessage(html, inlineKeyboard);
+}
+
+// --- Servidor HTTP ---
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon'
+};
+
+function parseBody(req) {
+  return new Promise((resolve) => {
+    if (req.body && typeof req.body === 'object') {
+      return resolve(req.body);
+    }
+    if (req.body && typeof req.body === 'string') {
+      try { return resolve(JSON.parse(req.body)); } catch (e) { return resolve({}); }
+    }
+    let body = '';
+    req.on('data', chunk => body += chunk);
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(body || '{}'));
+      } catch (e) {
+        resolve({});
+      }
+    });
+    req.on('error', () => resolve({}));
+  });
+}
+
+async function handleRequest(req, res) {
+  let reqPath = req.url || '/';
+  try {
+    const tempUrl = new URL(reqPath, 'http://localhost');
+    if (tempUrl.searchParams.has('__route')) {
+      reqPath = tempUrl.searchParams.get('__route');
+    }
+  } catch (_) {}
+
+  const reqUrl = new URL(reqPath, `http://${req.headers['x-forwarded-host'] || req.headers.host || 'localhost'}`);
+
+  // CORS
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, DELETE');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
+  // --- API ROUTING ---
+
+  // 1. Catálogo Completo y Estado de la Tienda
+  if (reqUrl.pathname === '/api/catalog' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      store: {
+        name: settings.storeName,
+        originCP: STORE_CP,
+        phone: settings.storePhone,
+        exchangeRate: settings.exchangeRate,
+        bankInfo: settings.bankInfo
+      },
+      availableTCGs: [
+        { id: 'riftbound', name: 'Riftbound TCG', active: true, count: inventory.length },
+        { id: 'mtg', name: 'Magic: The Gathering', active: false, count: 0, tag: 'Próximamente' },
+        { id: 'yugioh', name: 'Yu-Gi-Oh!', active: false, count: 0, tag: 'Próximamente' },
+        { id: 'pokemon', name: 'Pokémon TCG', active: false, count: 0, tag: 'Próximamente' },
+        { id: 'heroes', name: 'Choque de Héroes', active: false, count: 0, tag: 'Próximamente' }
+      ],
+      singles: inventory,
+      auctions: auctions.filter(a => a.status === 'active'),
+      stats: {
+        totalCards: inventory.length,
+        inStockCount: inventory.filter(c => c.stock > 0 && !c.inAuction).length,
+        inAuctionCount: auctions.filter(a => a.status === 'active').length
+      }
+    }));
+    return;
+  }
+
+  // 2. Cotizador de Envíos Mexpost / Estafeta
+  if (reqUrl.pathname === '/api/shipping/quote' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const destCP = payload.destinationCP;
+    if (!destCP || !/^\d{5}$/.test(destCP)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Ingresa un código postal mexicano válido de 5 dígitos' }));
+      return;
+    }
+    const quoteResult = quoteShippingFromTuxtepec(destCP);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      originCP: STORE_CP,
+      originCity: 'San Juan Bautista Tuxtepec, Oaxaca',
+      ...quoteResult
+    }));
+    return;
+  }
+
+  // 3. Creación de Pedido / Checkout y Notificación a Telegram
+  if (reqUrl.pathname === '/api/orders/checkout' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { items, customer, deliveryMethod, paymentMethod, carrier, shippingCost, destinationCP, shippingAddress } = payload;
+
+    if (!items || items.length === 0) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'El carrito no puede estar vacío.' }));
+      return;
+    }
+
+    if (!customer || !customer.name || !customer.phone) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Nombre y teléfono de contacto son obligatorios.' }));
+      return;
+    }
+
+    // Calcular subtotal y verificar inventario
+    let subtotal = 0;
+    const validatedItems = [];
+
+    for (const cartItem of items) {
+      const card = inventory.find(c => c.id === cartItem.id);
+      if (!card) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: `La carta ${cartItem.name || cartItem.id} no fue encontrada en el inventario.` }));
+        return;
+      }
+
+      if (card.inAuction) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: `La carta ${card.name} está actualmente en subasta y no se puede vender suelta.` }));
+        return;
+      }
+
+      const qty = parseInt(cartItem.quantity || 1, 10);
+      if (card.stock < qty) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: `No hay suficiente existencia de ${card.name}. Stock disponible: ${card.stock}` }));
+        return;
+      }
+
+      // Descontar inventario en tiempo real
+      card.stock -= qty;
+      const isFoil = (card.finish || '').toLowerCase().includes('foil') || (card.finish || '').toLowerCase().includes('holo');
+      const unitPrice = roundPriceCustom(card.priceMXN || 0, isFoil);
+      const itemTotal = unitPrice * qty;
+      subtotal += itemTotal;
+
+      validatedItems.push({
+        id: card.id,
+        code: card.code,
+        name: card.name,
+        finish: card.finish,
+        rarity: card.rarity,
+        quantity: qty,
+        unitPriceMXN: unitPrice,
+        itemTotalMXN: itemTotal
+      });
+    }
+
+    // Guardar inventario actualizado en tiempo real
+    saveJSON(INVENTORY_FILE, inventory);
+
+    const sCost = deliveryMethod === 'pickup' ? 0 : Number(shippingCost || 0);
+    const total = subtotal + sCost;
+    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+    const folio = `TCG-${new Date().getFullYear()}-${randomSuffix}`;
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let randStr = '';
+    for (let i = 0; i < 4; i++) randStr += chars.charAt(Math.floor(Math.random() * chars.length));
+    const paymentConcept = `TCG-${randStr}`;
+    const methodOfPayment = paymentMethod || (deliveryMethod === 'pickup' ? 'cash' : 'transfer');
+    const orderStatus = methodOfPayment === 'cash' ? 'PENDIENTE_ENTREGA' : 'PENDIENTE_PAGO_TRANSFERENCIA';
+
+    const newOrder = {
+      folio,
+      paymentConcept,
+      createdAt: new Date().toISOString(),
+      status: orderStatus,
+      paymentMethod: methodOfPayment,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      customerEmail: customer.email || '',
+      deliveryMethod: deliveryMethod || 'pickup', // pickup | shipping
+      carrier: carrier || 'Mexpost',
+      destinationCP: destinationCP || STORE_CP,
+      shippingAddress: shippingAddress || '',
+      shippingCost: sCost,
+      subtotal: round2(subtotal),
+      total: round2(total),
+      speiTracking: '',
+      speiBank: '',
+      speiVerified: false,
+      items: validatedItems,
+      messages: [
+        {
+          id: `msg-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          title: methodOfPayment === 'cash' ? '🏬 Pedido Registrado (Entrega en Tienda)' : '⏳ Pedido Registrado (Esperando Transferencia)',
+          text: methodOfPayment === 'cash'
+            ? `Tu pedido #${folio} está registrado para entrega física en bodega Tuxtepec. Puedes pasar a recoger y liquidar en efectivo.`
+            : `Tu pedido #${folio} por $${round2(total).toFixed(2)} MXN está registrado y tus cartas están apartadas en bodega. Realiza tu transferencia a ${settings.bankInfo.bank || 'BBVA México'} (CLABE: ${settings.bankInfo.clabe}) colocando como concepto obligatorio: "${paymentConcept}". Registra tu comprobante en "Mis Pedidos".`,
+          type: 'info'
+        }
+      ]
+    };
+
+    orders.unshift(newOrder);
+    saveJSON(ORDERS_FILE, orders);
+
+    // Sincronizar descuento de stock en tiempo real con Google Sheets si está configurado
+    syncDeductionToGoogleSheet(validatedItems, false);
+
+    // Enviar notificación instantánea a Telegram
+    const telegramResult = await sendTelegramNotification(newOrder);
+
+    // Sincronizar pedido con Firebase Realtime Database para el PDV (CRMTux)
+    syncOrderToFirebase(newOrder);
+
+    res.writeHead(201, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      success: true,
+      order: newOrder,
+      telegramNotification: telegramResult,
+      bankInfo: {
+        bank: settings.bankInfo.bank || 'BBVA México',
+        beneficiary: settings.bankInfo.beneficiary || 'TCGBinder Tuxtepec',
+        clabe: settings.bankInfo.clabe || '012180001234567890',
+        debitCard: settings.bankInfo.debitCard || '4152 3138 1234 5678',
+        paymentConcept: paymentConcept,
+        total: round2(total),
+        folio: folio
+      }
+    }));
+    return;
+  }
+
+  // 4. Registro de Comprobante / SPEI y Validación por Administración (Opción 1)
+  if (reqUrl.pathname === '/api/orders/validate-payment' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { orderFolio, trackingCode, bank } = payload;
+
+    const cleanFolio = (orderFolio || '').replace(/^#/, '').trim().toUpperCase();
+    const order = orders.find(o => o.folio.toUpperCase() === cleanFolio);
+    if (!order) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: `Pedido ${orderFolio} no encontrado.` }));
+      return;
+    }
+
+    const cleanCode = (trackingCode || '').trim();
+    if (!cleanCode || cleanCode.length < 5) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Ingresa una clave de rastreo SPEI o número de referencia válido.' }));
+      return;
+    }
+
+    // Guardar datos del comprobante reportado
+    order.speiTracking = cleanCode;
+    order.speiBank = bank || order.speiBank || 'BBVA México';
+    order.speiVerified = false; // Solo el administrador valida tras confirmar en su banca
+    order.status = 'PAGO_EN_VALIDACION';
+    order.messages = order.messages || [];
+
+    order.messages.unshift({
+      id: `msg-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      title: '📥 Comprobante Registrado para Verificación',
+      text: `Recibimos tu clave/referencia ${cleanCode} para el pedido #${order.folio}. Nuestro equipo está corroborando el depósito con concepto "${order.paymentConcept || order.folio}" en la cuenta bancaria. Te notificaremos en cuanto se confirme el pago y comience el empaque.`,
+      type: 'info'
+    });
+
+    saveJSON(ORDERS_FILE, orders);
+
+    // Enviar alerta a Telegram con Concepto a buscar y botones interactivos
+    const tgAlert = `
+📥 <b>¡NUEVO COMPROBANTE SPEI RECIBIDO!</b> 📥
+━━━━━━━━━━━━━━━━━━━━━━
+📋 <b>Folio de Pedido:</b> <code>#${order.folio}</code>
+🏷️ <b>Concepto a buscar en tu banco:</b> <code>${order.paymentConcept || order.folio}</code>
+💰 <b>Monto a Verificar:</b> <b>$${Number(order.total).toFixed(2)} MXN</b>
+👤 <b>Cliente:</b> ${order.customerName} (📱 <a href="tel:${order.customerPhone}">${order.customerPhone}</a>)
+🏛️ <b>Banco Emisor Reportado:</b> ${order.speiBank}
+🔑 <b>Clave de Rastreo / Referencia:</b> <code>${cleanCode}</code>
+⏳ <b>Estado:</b> EN REVISIÓN (Esperando tu confirmación)
+━━━━━━━━━━━━━━━━━━━━━━
+💡 <i>Verifica en tu app bancaria que tengas el depósito de $${Number(order.total).toFixed(2)} con concepto <b>${order.paymentConcept || order.folio}</b>.</i>
+    `.trim();
+
+    const waText = encodeURIComponent(`Hola ${order.customerName}, recibimos tu comprobante de pago con concepto ${order.paymentConcept || order.folio} para el pedido #${order.folio} en TCGBinder Tuxtepec. Lo estamos revisando para comenzar tu empaque.`);
+    const waUrl = formatWhatsAppUrl(order.customerPhone, waText);
+    const cepUrl = `https://cep.banxico.org.mx/consultaCEP.do?clave=${encodeURIComponent(cleanCode)}`;
+
+    const inlineKeys = [
+      [
+        { text: `✅ Aprobar Pago #${order.folio}`, callback_data: `val_${order.folio}` },
+        { text: `❌ Rechazar #${order.folio}`, callback_data: `rej_${order.folio}` }
+      ],
+      [
+        { text: `💬 WhatsApp con ${order.customerName}`, url: waUrl },
+        { text: `🏛️ Banxico CEP Oficial`, url: cepUrl }
+      ]
+    ];
+
+    await sendTelegramTextMessage(tgAlert, inlineKeys);
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      success: true,
+      order,
+      message: 'Comprobante registrado con éxito. En espera de verificación bancaria.'
+    }));
+    return;
+  }
+
+  // 5. Cambio de Estatus por Telegram o Admin (/pedido <folio> Validado/Rechazado)
+  if (reqUrl.pathname === '/api/orders/update-status' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { folio, action, reason } = payload;
+    const result = updateOrderStatus(folio, action, reason);
+    if (!result.success) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(result));
+    return;
+  }
+
+  // 6. Consulta de Pedidos del Cliente (Mis Pedidos)
+  if (reqUrl.pathname === '/api/orders/lookup' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { folios, phone, email } = payload;
+    const cleanPhone = (phone || '').replace(/\D/g, '');
+    const cleanEmail = (email || '').toLowerCase().trim();
+    const folioList = Array.isArray(folios) ? folios.map(f => f.toUpperCase().replace(/^#/, '').trim()) : [];
+
+    const matched = orders.filter(o => {
+      const oFolio = o.folio.toUpperCase().replace(/^#/, '').trim();
+      if (folioList.includes(oFolio)) return true;
+      if (cleanPhone && o.customerPhone && o.customerPhone.replace(/\D/g, '') === cleanPhone) return true;
+      if (cleanEmail && o.customerEmail && o.customerEmail.toLowerCase().trim() === cleanEmail) return true;
+      return false;
+    });
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: true, orders: matched }));
+    return;
+  }
+
+  // 6.1 Solicitud de Cotización de Baraja a Telegram (Cartas en existencia y faltantes)
+  if (reqUrl.pathname === '/api/quotes/request' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { customer, deckName, notes, summary, inStockCards, missingCards } = payload;
+
+    if (!customer || !customer.name || !customer.phone) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Nombre y WhatsApp/teléfono son obligatorios para enviar la cotización.' }));
+      return;
+    }
+
+    const folio = `COT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const newQuote = {
+      folio,
+      createdAt: new Date().toISOString(),
+      status: 'COTIZACION_SOLICITADA',
+      customer: {
+        name: customer.name.trim(),
+        phone: customer.phone.trim(),
+        email: (customer.email || '').trim()
+      },
+      deckName: deckName || 'Baraja Rift Atlas',
+      notes: notes || '',
+      summary: summary || {
+        totalCards: (inStockCards || []).length + (missingCards || []).length,
+        inStockCount: (inStockCards || []).length,
+        outStockCount: (missingCards || []).length,
+        totalTicket: 0
+      },
+      inStockCards: inStockCards || [],
+      missingCards: missingCards || []
+    };
+
+    quotes.unshift(newQuote);
+    saveJSON(QUOTES_FILE, quotes);
+
+    // Enviar alerta rica a Telegram
+    const tgResult = await sendQuoteTelegramNotification(newQuote);
+
+    res.writeHead(201, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      success: true,
+      quote: newQuote,
+      telegramNotification: tgResult
+    }));
+    return;
+  }
+
+  // 6.2 Consulta de Cotizaciones del Cliente (Mis Cotizaciones)
+  if (reqUrl.pathname === '/api/quotes/lookup' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { folios, phone, email } = payload;
+    const cleanPhone = (phone || '').replace(/\D/g, '');
+    const cleanEmail = (email || '').toLowerCase().trim();
+    const folioList = Array.isArray(folios) ? folios.map(f => f.toUpperCase().replace(/^#/, '').trim()) : [];
+
+    const matched = quotes.filter(q => {
+      const qFolio = q.folio.toUpperCase().replace(/^#/, '').trim();
+      if (folioList.includes(qFolio)) return true;
+      if (cleanPhone && q.customer && q.customer.phone && q.customer.phone.replace(/\D/g, '') === cleanPhone) return true;
+      if (cleanEmail && q.customer && q.customer.email && q.customer.email.toLowerCase().trim() === cleanEmail) return true;
+      return false;
+    });
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: true, quotes: matched }));
+    return;
+  }
+
+  // 7. Webhook de Telegram para recepción de comandos
+  if (reqUrl.pathname === '/api/telegram/webhook' && req.method === 'POST') {
+    await syncConfigFromFirebase();
+    const upd = await parseBody(req);
+    if (upd.message && upd.message.text) {
+      const text = upd.message.text.trim();
+      const matchCancelar = text.match(/\/(?:cancelar|rechazar)(?:@\w+)?\s+#?([A-Za-z0-9-]+)/i);
+      const matchAprobar = text.match(/\/(?:aprobar|autorizar)(?:@\w+)?\s+#?([A-Za-z0-9-]+)/i);
+      const matchPedido = text.match(/\/pedido(?:@\w+)?\s+#?([A-Za-z0-9-]+)\s+(validado|rechazado|aprobado|entregado|cancelado|autorizado)/i);
+      if (matchCancelar) {
+        updateOrderStatus(matchCancelar[1], 'rechazado');
+      } else if (matchAprobar) {
+        updateOrderStatus(matchAprobar[1], 'autorizado');
+      } else if (matchPedido) {
+        updateOrderStatus(matchPedido[1], matchPedido[2]);
+      }
+    }
+    if (upd.callback_query && upd.callback_query.data) {
+      const data = upd.callback_query.data;
+      const cbId = upd.callback_query.id;
+      if (data.startsWith('auth_order_')) {
+        const folio = data.replace('auth_order_', '');
+        updateOrderStatus(folio, 'autorizado');
+        answerCallbackQuery(cbId, `✅ ¡Pedido #${folio} AUTORIZADO! Mandado al PDV.`);
+      } else if (data.startsWith('reject_order_')) {
+        const folio = data.replace('reject_order_', '');
+        updateOrderStatus(folio, 'rechazado');
+        answerCallbackQuery(cbId, `❌ Pedido #${folio} Rechazado.`);
+      } else if (data.startsWith('val_')) {
+        const folio = data.replace('val_', '');
+        updateOrderStatus(folio, 'validado');
+        answerCallbackQuery(cbId, `✅ Pago #${folio} Validado.`);
+      } else if (data.startsWith('rej_')) {
+        const folio = data.replace('rej_', '');
+        updateOrderStatus(folio, 'rechazado');
+        answerCallbackQuery(cbId, `❌ Pedido #${folio} Rechazado.`);
+      } else {
+        answerCallbackQuery(cbId, 'Procesando acción...');
+      }
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
+  // 7.1 Auto-configuración de Webhook de Telegram en 1-clic (ideal para Vercel)
+  if (reqUrl.pathname === '/api/telegram/set-webhook') {
+    await syncConfigFromFirebase();
+    const token = settings.telegram.botToken;
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    const protocol = req.headers['x-forwarded-proto'] || 'https';
+    const webhookUrl = `${protocol}://${host}/api/telegram/webhook`;
+
+    if (!token) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: 'No hay TELEGRAM_BOT_TOKEN configurado.' }));
+      return;
+    }
+
+    try {
+      const tgRes = await fetch(`https://api.telegram.org/bot${token}/setWebhook?url=${encodeURIComponent(webhookUrl)}`);
+      const tgData = await tgRes.json();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        success: tgData.ok,
+        telegramResponse: tgData,
+        registeredWebhook: webhookUrl,
+        message: tgData.ok ? '✅ Webhook de Telegram vinculado exitosamente a tu dominio Vercel.' : 'Error al registrar Webhook'
+      }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+    return;
+  }
+
+  // 7.9 Proxy de Precios en Vivo TCGPlayer (para CRMTux Portable y Web)
+  if (reqUrl.pathname === '/api/tcgplayer/prices' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const productIds = Array.isArray(payload.productIds) ? payload.productIds.slice(0, 40) : [];
+    const results = {};
+
+    const fetchPricePoints = (pid) => new Promise((resolve) => {
+      const cleanId = String(pid || '').replace(/\D/g, '');
+      if (!cleanId) return resolve(null);
+      const r = https.get({
+        hostname: 'mpapi.tcgplayer.com',
+        port: 443,
+        path: `/v2/product/${cleanId}/pricepoints`,
+        method: 'GET',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          'Accept': 'application/json'
+        },
+        timeout: 8000
+      }, (resp) => {
+        let data = '';
+        resp.on('data', chunk => { data += chunk; });
+        resp.on('end', () => {
+          if (resp.statusCode !== 200) return resolve(null);
+          try {
+            const parsed = JSON.parse(data);
+            resolve(Array.isArray(parsed) ? parsed : null);
+          } catch (_) { resolve(null); }
+        });
+      });
+      r.on('timeout', () => { r.destroy(); resolve(null); });
+      r.on('error', () => resolve(null));
+    });
+
+    await Promise.all(productIds.map(async (pid) => {
+      results[String(pid)] = await fetchPricePoints(pid);
+    }));
+
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ success: true, results }));
+    return;
+  }
+
+  // 8. Consulta Banxico CEP Directa (legacy / auxiliar)
+  if (reqUrl.pathname === '/api/spei/verify' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { trackingCode, bank, amount, orderFolio } = payload;
+
+    const cleanCode = (trackingCode || '').trim();
+    if (!cleanCode || cleanCode.length < 8) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        verified: false,
+        status: 'INVALID_FORMAT',
+        message: 'La clave de rastreo SPEI debe tener al menos 8 a 30 caracteres alfanuméricos.'
+      }));
+      return;
+    }
+
+    const isMockValid = cleanCode.length >= 10 && !cleanCode.toLowerCase().includes('fail');
+    const cepReport = {
+      verified: isMockValid,
+      trackingCode: cleanCode,
+      fechaOperacion: new Date().toISOString().split('T')[0],
+      horaOperacion: new Date().toLocaleTimeString('es-MX'),
+      bancoEmisor: bank || 'BBVA México',
+      bancoReceptor: 'BBVA México (012)',
+      cuentaBeneficiaria: settings.bankInfo.clabe,
+      beneficiario: settings.bankInfo.beneficiary,
+      monto: Number(amount || 0).toFixed(2),
+      moneda: 'MXN',
+      estadoBanxico: isMockValid ? 'LIQUIDADA' : 'NO_ENCONTRADA_O_CANCELADA',
+      selloDigitalBanxico: isMockValid ? 'MIIB...CEP_BANXICO_HASH_VALIDATED_OK' : null,
+      enlaceOficialCEP: `https://cep.banxico.org.mx/consultaCEP.do?clave=${encodeURIComponent(cleanCode)}`
+    };
+
+    if (orderFolio) {
+      const order = orders.find(o => o.folio === orderFolio);
+      if (order) {
+        order.speiTracking = cleanCode;
+        order.speiBank = bank || order.speiBank;
+        order.speiVerified = isMockValid;
+        if (isMockValid) order.status = 'PAGO_EN_VALIDACION';
+        saveJSON(ORDERS_FILE, orders);
+      }
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(cepReport));
+    return;
+  }
+
+  // 5. Gestión de Subastas (Colocar carta en subasta -> Sacar del inventario)
+  if (reqUrl.pathname === '/api/auctions/create' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { cardId, startingBid, minIncrement, durationHours } = payload;
+
+    const card = inventory.find(c => c.id === cardId);
+    if (!card) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Carta no encontrada en el inventario.' }));
+      return;
+    }
+
+    if (card.inAuction) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Esta carta ya está en una subasta activa.' }));
+      return;
+    }
+
+    if (card.stock < 1) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'No hay existencia disponible de esta carta para subastar.' }));
+      return;
+    }
+
+    // SACAR DE INVENTARIO: Reducir stock y marcar en subasta
+    card.stock -= 1;
+    card.inAuction = true;
+    saveJSON(INVENTORY_FILE, inventory);
+
+    const sBid = parseFloat(startingBid) || Number(card.priceMXN) || 20.00;
+    const mInc = parseFloat(minIncrement) || 5.00;
+    const hours = parseInt(durationHours, 10) || 24;
+
+    const newAuction = {
+      id: `auc-${Date.now()}`,
+      cardId: card.id,
+      cardName: card.name,
+      code: card.code,
+      tcg: card.tcg,
+      rarity: card.rarity,
+      finish: card.finish,
+      domain: card.domain,
+      condition: card.condition,
+      imageUrl: card.imageUrl,
+      startingBid: sBid,
+      currentBid: sBid,
+      minIncrement: mInc,
+      bidCount: 0,
+      status: 'active',
+      endTime: new Date(Date.now() + hours * 3600 * 1000).toISOString(),
+      highestBidder: 'Nadie aún',
+      history: []
+    };
+
+    auctions.unshift(newAuction);
+    saveJSON(AUCTIONS_FILE, auctions);
+
+    res.writeHead(201, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      success: true,
+      message: `Carta "${card.name}" sacada del inventario y colocada en subasta exitosamente.`,
+      auction: newAuction
+    }));
+    return;
+  }
+
+  // 6. Realizar Puja en Subasta
+  if (reqUrl.pathname === '/api/auctions/bid' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { auctionId, amount, bidderName } = payload;
+
+    const auction = auctions.find(a => a.id === auctionId);
+    if (!auction || auction.status !== 'active') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Subasta no disponible o ya finalizada.' }));
+      return;
+    }
+
+    const now = new Date();
+    if (new Date(auction.endTime) <= now) {
+      auction.status = 'ended';
+      saveJSON(AUCTIONS_FILE, auctions);
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Esta subasta acaba de expirar.' }));
+      return;
+    }
+
+    const bidVal = parseFloat(amount);
+    const minRequired = auction.bidCount === 0 ? auction.startingBid : (auction.currentBid + auction.minIncrement);
+
+    if (isNaN(bidVal) || bidVal < minRequired) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: `La puja mínima debe ser de al menos $${minRequired.toFixed(2)} MXN.` }));
+      return;
+    }
+
+    const bidder = (bidderName || 'Coleccionista').trim();
+    auction.currentBid = bidVal;
+    auction.bidCount += 1;
+    auction.highestBidder = bidder;
+    auction.history.unshift({
+      user: bidder,
+      amount: bidVal,
+      time: new Date().toISOString()
+    });
+
+    saveJSON(AUCTIONS_FILE, auctions);
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: true, auction }));
+    return;
+  }
+
+  // 7. Cancelar Subasta (Regresa la carta al inventario)
+  if (reqUrl.pathname === '/api/auctions/cancel' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { auctionId } = payload;
+
+    const auction = auctions.find(a => a.id === auctionId);
+    if (!auction) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Subasta no encontrada.' }));
+      return;
+    }
+
+    // Regresar la carta al inventario
+    const card = inventory.find(c => c.id === auction.cardId);
+    if (card) {
+      card.stock += 1;
+      card.inAuction = false;
+      saveJSON(INVENTORY_FILE, inventory);
+    }
+
+    auction.status = 'cancelled';
+    saveJSON(AUCTIONS_FILE, auctions);
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      success: true,
+      message: `Subasta cancelada. La carta ${auction.cardName} ha sido regresada al inventario de cartas sueltas.`
+    }));
+    return;
+  }
+
+  // 7.1 Obtención y Actualización de Datos Bancarios (SPEI / Depósitos) e Integraciones
+  if (reqUrl.pathname === '/api/admin/bank-info' && req.method === 'GET') {
+    await syncConfigFromFirebase();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ 
+      success: true, 
+      bankInfo: settings.bankInfo,
+      telegram: settings.telegram,
+      googleSheetWebhookUrl: settings.googleSheetWebhookUrl || ''
+    }));
+    return;
+  }
+
+  if (reqUrl.pathname === '/api/admin/bank-info' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { bank, beneficiary, clabe, debitCard, googleSheetWebhookUrl } = payload;
+    if (bank) settings.bankInfo.bank = bank.trim();
+    if (beneficiary) settings.bankInfo.beneficiary = beneficiary.trim();
+    if (clabe) settings.bankInfo.clabe = clabe.trim();
+    if (debitCard !== undefined) settings.bankInfo.debitCard = debitCard.trim();
+    if (googleSheetWebhookUrl !== undefined) settings.googleSheetWebhookUrl = googleSheetWebhookUrl.trim();
+
+    saveJSON(SETTINGS_FILE, settings);
+    await firebaseRequest('PATCH', '/config/settings/bankInfo.json', settings.bankInfo);
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      success: true,
+      message: 'Datos e integraciones actualizados en Firebase exitosamente.',
+      bankInfo: settings.bankInfo,
+      googleSheetWebhookUrl: settings.googleSheetWebhookUrl
+    }));
+    return;
+  }
+
+  // 8. Configuración y Prueba de Bot de Telegram (Sincronizado con Firebase)
+  if (reqUrl.pathname === '/api/telegram/config' && req.method === 'GET') {
+    await syncConfigFromFirebase(true);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: true, telegram: settings.telegram }));
+    return;
+  }
+
+  if (reqUrl.pathname === '/api/telegram/config' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    if (payload.botToken !== undefined) settings.telegram.botToken = payload.botToken.trim();
+    if (payload.chatId !== undefined) settings.telegram.chatId = payload.chatId.trim();
+    settings.telegram.enabled = true;
+    saveJSON(SETTINGS_FILE, settings);
+    await firebaseRequest('PATCH', '/config/settings/telegram.json', settings.telegram);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: true, telegram: settings.telegram }));
+    return;
+  }
+
+  if (reqUrl.pathname === '/api/telegram/test' && req.method === 'POST') {
+    await syncConfigFromFirebase();
+    const mockOrder = {
+      folio: `TEST-${Math.floor(1000 + Math.random() * 9000)}`,
+      customerName: 'Prueba de Conexión Admin',
+      customerPhone: '+52 1 229 210 5146',
+      customerEmail: 'admin@tcgbinder.com',
+      deliveryMethod: 'shipping',
+      carrier: 'Estafeta',
+      destinationCP: '68314',
+      shippingAddress: 'Bodega Central Tuxtepec',
+      shippingCost: 155.00,
+      subtotal: 100.00,
+      total: 255.00,
+      speiTracking: 'SPEI_TEST_VERIFICATION_9981',
+      speiBank: 'BBVA México',
+      items: [
+        { name: 'Prueba Conexión Riftbound', code: 'TEST-001', finish: 'Foil', quantity: 1, priceMXN: 100.00 }
+      ]
+    };
+
+    const result = await sendTelegramNotification(mockOrder);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(result));
+    return;
+  }
+
+  // 9. Actualización de Stock / Precio por el Administrador
+  if (reqUrl.pathname === '/api/admin/stock' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { cardId, stock, priceMXN } = payload;
+
+    const card = inventory.find(c => c.id === cardId);
+    if (!card) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Carta no encontrada.' }));
+      return;
+    }
+
+    if (stock !== undefined) card.stock = parseInt(stock, 10);
+    if (priceMXN !== undefined) {
+      const isFoil = (card.finish || '').toLowerCase().includes('foil') || (card.finish || '').toLowerCase().includes('holo');
+      card.priceMXN = roundPriceCustom(parseFloat(priceMXN), isFoil);
+      card.priceUSD = round2(card.priceMXN / settings.exchangeRate);
+    }
+
+    saveJSON(INVENTORY_FILE, inventory);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: true, card }));
+    return;
+  }
+
+  // 10. Login de Administrador y Cliente (Sincronizado con Firebase)
+  if (reqUrl.pathname === '/api/auth/login' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { role, email, password } = payload;
+    const cleanEmail = (email || '').toLowerCase().trim();
+
+    if (role === 'admin') {
+      await syncConfigFromFirebase(true);
+      const allowedAdmins = settings.adminUsers || [];
+      const adminMatch = allowedAdmins.find(a => a.email.toLowerCase().trim() === cleanEmail);
+
+      if (!adminMatch) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ 
+          error: 'Acceso denegado: este correo no tiene permisos de administrador en TCGBinder.' 
+        }));
+        return;
+      }
+
+      if (adminMatch.password !== password) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Contraseña de administrador incorrecta.' }));
+        return;
+      }
+
+      const mustChange = Boolean(adminMatch.mustChangePassword || adminMatch.password === 'tcgbinder01');
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        success: true,
+        role: 'admin',
+        mustChangePassword: mustChange,
+        user: {
+          name: adminMatch.name,
+          email: adminMatch.email,
+          store: settings.storeName,
+          originCP: STORE_CP,
+          mustChangePassword: mustChange
+        }
+      }));
+      return;
+    }
+
+    // Role Cliente
+    const clientEmail = (cleanEmail || 'ejemplo@gmail.com');
+    const clientName = payload.name || clientEmail.split('@')[0].replace(/[._]/g, ' ').toUpperCase();
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      success: true,
+      role: 'cliente',
+      user: {
+        name: clientName,
+        email: clientEmail,
+        avatar: payload.avatar || 'https://lh3.googleusercontent.com/a/default-user=s96-c',
+        authMethod: payload.authMethod || 'google'
+      }
+    }));
+    return;
+  }
+
+  // 10.1 Cambio de Contraseña de Administrador (Guardado en Firebase RTDB)
+  if (reqUrl.pathname === '/api/admin/change-password' && req.method === 'POST') {
+    const payload = await parseBody(req);
+    const { email, currentPassword, newPassword } = payload;
+    const cleanEmail = (email || '').toLowerCase().trim();
+
+    if (!newPassword || newPassword.trim().length < 6) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'La nueva contraseña debe tener al menos 6 caracteres.' }));
+      return;
+    }
+
+    await syncConfigFromFirebase(true);
+    const adminMatch = (settings.adminUsers || []).find(a => a.email.toLowerCase().trim() === cleanEmail);
+    if (!adminMatch) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Usuario administrador no encontrado.' }));
+      return;
+    }
+
+    if (adminMatch.password !== currentPassword && currentPassword !== 'tcgbinder01') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'La contraseña actual no coincide.' }));
+      return;
+    }
+
+    adminMatch.password = newPassword.trim();
+    adminMatch.mustChangePassword = false;
+    saveJSON(SETTINGS_FILE, settings);
+
+    const safeAdminKey = cleanEmail.replace(/[@.]/g, '_');
+    await firebaseRequest('PATCH', `/config/adminUsers/${safeAdminKey}.json`, {
+      email: adminMatch.email,
+      password: adminMatch.password,
+      name: adminMatch.name,
+      mustChangePassword: false,
+      updatedAt: new Date().toISOString()
+    });
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ 
+      success: true, 
+      message: 'Contraseña actualizada y guardada en Firebase correctamente.',
+      user: {
+        name: adminMatch.name,
+        email: adminMatch.email,
+        mustChangePassword: false
+      }
+    }));
+    return;
+  }
+
+  // 11. Lista de Órdenes y Logs de Telegram (Para Panel Admin)
+  if (reqUrl.pathname === '/api/admin/orders' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ orders, quotes, telegramLogs }));
+    return;
+  }
+
+  // 12. Sincronización Directa con Google Sheets en 1-clic
+  if (reqUrl.pathname === '/api/admin/sync-sheet' && req.method === 'POST') {
+    if (process.env.VERCEL) {
+      inventory = loadJSON(INVENTORY_FILE, []);
+      const inStock = inventory.filter(c => c.stock > 0 && !c.inAuction).length;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        success: true,
+        message: 'Para actualizar nuevas expansiones en Vercel, ejecuta "python sync_google_sheet.py" localmente y sube los cambios a GitHub.',
+        totalCards: inventory.length,
+        inStockCount: inStock
+      }));
+      return;
+    }
+    const { exec } = require('child_process');
+    exec('python sync_google_sheet.py', (err, stdout, stderr) => {
+      if (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message, stderr }));
+        return;
+      }
+      inventory = loadJSON(INVENTORY_FILE, []);
+      const inStock = inventory.filter(c => c.stock > 0 && !c.inAuction).length;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        success: true,
+        message: 'Google Sheets sincronizado exitosamente.',
+        totalCards: inventory.length,
+        inStockCount: inStock,
+        stdout
+      }));
+    });
+    return;
+  }
+
+  // 13. Limpieza de Pedidos e Historial de Prueba para Comenzar de Cero
+  if (reqUrl.pathname === '/api/admin/reset-orders' && req.method === 'POST') {
+    orders = [];
+    quotes = [];
+    telegramLogs = [];
+    saveJSON(ORDERS_FILE, orders);
+    saveJSON(QUOTES_FILE, quotes);
+    saveJSON(TELEGRAM_LOGS_FILE, telegramLogs);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: true, message: 'Base de datos de pedidos y cotizaciones reseteada a 0.' }));
+    return;
+  }
+
+  // Si es una ruta /api/* que no coincidió, responder 404 JSON
+  if (reqUrl.pathname.startsWith('/api/')) {
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Endpoint API no encontrado', path: reqUrl.pathname }));
+    return;
+  }
+
+  // --- SERVIR ARCHIVOS ESTÁTICOS DE FRONTEND ---
+  function findPublicFile(relPath) {
+    const clean = (relPath === '/' ? 'index.html' : relPath).replace(/^\/+/, '');
+    const candidates = [
+      path.join(ROOT_DIR, 'public', clean),
+      path.join(__dirname, 'public', clean),
+      path.join(__dirname, '..', 'public', clean),
+      path.join(ROOT_DIR, clean),
+      path.join(__dirname, clean)
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) {
+        try {
+          if (fs.statSync(c).isFile()) return c;
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  let matchedFile = findPublicFile(reqUrl.pathname);
+  if (!matchedFile) {
+    // Fallback a index.html para soportar rutas del cliente (SPA)
+    matchedFile = findPublicFile('index.html');
+  }
+
+  if (matchedFile) {
+    const ext = path.extname(matchedFile).toLowerCase();
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+
+    if (ext === '.html') {
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    } else {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    }
+
+    fs.readFile(matchedFile, (readErr, content) => {
+      if (readErr) {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Error al leer archivo estático');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': contentType });
+      res.end(content);
+    });
+    return;
+  }
+
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('Archivo no encontrado');
+}
+
+function round2(num) {
+  return Math.round((Number(num) + Number.EPSILON) * 100) / 100;
+}
+
+function roundPriceCustom(val, isFoil = false) {
+  val = Math.max(5.00, Number(val || 0));
+  const intPart = Math.floor(val);
+  const cents = Math.round((val - intPart) * 100) / 100;
+  let rounded = intPart;
+  if (cents === 0) {
+    rounded = intPart;
+  } else if (cents <= 0.50) {
+    rounded = intPart + 0.50;
+  } else {
+    rounded = intPart + 1.00;
+  }
+  if (isFoil) {
+    rounded += 5.00;
+  }
+  return Math.max(5.00, rounded);
+}
+
+// --- Telegram Long-Polling para Comandos (/pedido <folio> Validado/Rechazado) ---
+let telegramPollOffset = 0;
+let isPollingTelegram = false;
+
+function pollTelegramUpdates() {
+  const token = settings.telegram.botToken;
+  if (!token || !settings.telegram.enabled) {
+    setTimeout(pollTelegramUpdates, 4000);
+    return;
+  }
+  if (isPollingTelegram) return;
+  isPollingTelegram = true;
+
+  const reqUrl = `https://api.telegram.org/bot${token}/getUpdates?offset=${telegramPollOffset}&timeout=5`;
+  https.get(reqUrl, (res) => {
+    let raw = '';
+    res.on('data', chunk => raw += chunk);
+    res.on('end', () => {
+      isPollingTelegram = false;
+      try {
+        const json = JSON.parse(raw);
+        if (json.ok && Array.isArray(json.result)) {
+          for (const upd of json.result) {
+            telegramPollOffset = Math.max(telegramPollOffset, upd.update_id + 1);
+
+            // 0. Procesamiento de Mensajes de Texto Recibidos
+            if (upd.message && upd.message.text) {
+              const text = upd.message.text.trim();
+              const fromChatId = String(upd.message.chat.id);
+              const chatTitle = upd.message.chat.title || upd.message.from?.first_name || 'Usuario';
+              console.log(`[Telegram] Mensaje recibido de ${fromChatId} (${chatTitle}): "${text}"`);
+
+              // Auto-vinculación y respuesta a /start, /vincular, /status, /ayuda, /help
+              if (/^\/(?:start|vincular|status|ayuda|help)(?:@\w+)?/i.test(text)) {
+                if (settings.telegram.chatId !== fromChatId) {
+                  settings.telegram.chatId = fromChatId;
+                  saveJSON(SETTINGS_FILE, settings);
+                  console.log(`[Telegram] Nuevo chat ID vinculado: ${fromChatId}`);
+                }
+                const statusMsg = `🤖 <b>¡TCGBinder Bot Activo y Conectado!</b>\n━━━━━━━━━━━━━━━━━━━━━━\n📍 <b>Bodega:</b> Tuxtepec, Oaxaca (C.P. 68314)\n📡 <b>Canal Vinculado:</b> <code>${fromChatId}</code> (${chatTitle})\n📦 <b>Cartas en Catálogo:</b> ${inventory.length}\n\n<b>Comandos disponibles:</b>\n• <code>/cancelar &lt;folio&gt;</code> — Cancela pedido y regresa cartas al stock de inmediato.\n• <code>/pedido &lt;folio&gt; Validado</code> — Aprueba el pedido y manda a empaque.\n• <code>/pedido &lt;folio&gt; Cancelado</code> — Cancela pedido y regresa inventario.\n• <code>/status</code> — Comprueba estado de conexión.\n\n✅ <i>Este canal está configurado para recibir alertas en tiempo real con botones de 1-clic.</i>`;
+                sendTelegramTextMessage(statusMsg, null, fromChatId);
+              }
+
+              // 1. Mensajes de texto con comandos
+              const matchCancelar = text.match(/\/(?:cancelar|rechazar)(?:@\w+)?\s+#?([A-Za-z0-9-]+)/i);
+              const matchAprobar = text.match(/\/(?:aprobar|autorizar)(?:@\w+)?\s+#?([A-Za-z0-9-]+)/i);
+              const matchPedido = text.match(/\/pedido(?:@\w+)?\s+#?([A-Za-z0-9-]+)\s+(validado|rechazado|aprobado|entregado|cancelado|autorizado)/i);
+
+              if (matchCancelar) {
+                const folio = matchCancelar[1];
+                console.log(`[Telegram] Ejecutando comando /cancelar ${folio}`);
+                updateOrderStatus(folio, 'rechazado');
+              } else if (matchAprobar) {
+                const folio = matchAprobar[1];
+                console.log(`[Telegram] Ejecutando comando /aprobar ${folio}`);
+                updateOrderStatus(folio, 'autorizado');
+              } else if (matchPedido) {
+                const folio = matchPedido[1];
+                const action = matchPedido[2];
+                console.log(`[Telegram] Ejecutando comando /pedido ${folio} ${action}`);
+                updateOrderStatus(folio, action);
+              }
+            }
+
+            // 1.1 Si el bot fue añadido a un grupo (my_chat_member)
+            if (upd.my_chat_member && upd.my_chat_member.chat) {
+              const newChatId = String(upd.my_chat_member.chat.id);
+              settings.telegram.chatId = newChatId;
+              saveJSON(SETTINGS_FILE, settings);
+              sendTelegramTextMessage(`🤖 <b>¡TCGBinder Bot Vinculado al Grupo!</b>\n━━━━━━━━━━━━━━━━━━━━━━\nEste grupo (<code>${newChatId}</code>) recibirá todas las notificaciones y botones de validación de pedidos de TCGBinder Tuxtepec.`, null, newChatId);
+            }
+
+            // 2. Botón interactivo presionado en Telegram
+            if (upd.callback_query && upd.callback_query.data) {
+              const data = upd.callback_query.data;
+              const cbId = upd.callback_query.id;
+              console.log(`[Telegram] Botón presionado: ${data} por ${upd.callback_query.from?.first_name || 'Admin'}`);
+              answerCallbackQuery(cbId, `Procesando acción...`);
+
+              if (data.startsWith('val_')) {
+                updateOrderStatus(data.replace('val_', ''), 'validado');
+              } else if (data.startsWith('rej_')) {
+                updateOrderStatus(data.replace('rej_', ''), 'rechazado');
+              }
+            }
+          }
+        }
+      } catch (e) {}
+      setTimeout(pollTelegramUpdates, 2000);
+    });
+  }).on('error', () => {
+    isPollingTelegram = false;
+    setTimeout(pollTelegramUpdates, 5000);
+  });
+}
+
+const server = http.createServer(handleRequest);
+
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`\n======================================================`);
+    console.log(`TCGBinder Server v3.0 corriendo en http://localhost:${PORT}`);
+    console.log(`Bodega Origen: Tuxtepec, Oaxaca (C.P. ${STORE_CP})`);
+    console.log(`Cartas cargadas en inventario: ${inventory.length}`);
+    console.log(`Subastas activas: ${auctions.filter(a => a.status === 'active').length}`);
+    console.log(`======================================================\n`);
+    if (!process.env.VERCEL) {
+      pollTelegramUpdates();
+    }
+  });
+}
+
+module.exports = handleRequest;
