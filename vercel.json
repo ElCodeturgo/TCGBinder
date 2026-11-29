@@ -7,8 +7,12 @@
     }
   ],
   "functions": {
+    "server.js": {
+      "includeFiles": "{data/**,public/**}",
+      "maxDuration": 15
+    },
     "api/index.js": {
-      "includeFiles": "data/**",
+      "includeFiles": "{data/**,public/**}",
       "maxDuration": 15
     }
   }

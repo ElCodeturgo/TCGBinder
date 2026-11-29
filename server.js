@@ -37,12 +37,30 @@ const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const TELEGRAM_LOGS_FILE = path.join(DATA_DIR, 'telegram_logs.json');
 
 // --- Carga y guardado de datos auxiliares con compatibilidad Serverless (/tmp) ---
+function findDataFile(filename) {
+  const candidates = [
+    path.join('/tmp', filename),
+    path.join(ROOT_DIR, 'data', filename),
+    path.join(__dirname, 'data', filename),
+    path.join(__dirname, '..', 'data', filename),
+    path.join(ROOT_DIR, filename)
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) {
+      try {
+        if (fs.statSync(c).isFile()) return c;
+      } catch (_) {}
+    }
+  }
+  return null;
+}
+
 function loadJSON(filePath, defaultVal) {
   try {
     const filename = path.basename(filePath);
-    const tmpPath = path.join('/tmp', filename);
-    if (fs.existsSync(tmpPath)) {
-      return JSON.parse(fs.readFileSync(tmpPath, 'utf-8'));
+    const existing = findDataFile(filename);
+    if (existing) {
+      return JSON.parse(fs.readFileSync(existing, 'utf-8'));
     }
     if (fs.existsSync(filePath)) {
       return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
@@ -610,15 +628,14 @@ function parseBody(req) {
 
 async function handleRequest(req, res) {
   let reqPath = req.url || '/';
-  if (req.headers['x-matched-path']) {
-    reqPath = req.headers['x-matched-path'];
-  } else if (req.headers['x-forwarded-uri']) {
-    reqPath = req.headers['x-forwarded-uri'];
-  }
+  try {
+    const tempUrl = new URL(reqPath, 'http://localhost');
+    if (tempUrl.searchParams.has('__route')) {
+      reqPath = tempUrl.searchParams.get('__route');
+    }
+  } catch (_) {}
+
   const reqUrl = new URL(reqPath, `http://${req.headers['x-forwarded-host'] || req.headers.host || 'localhost'}`);
-  if (reqUrl.searchParams.has('__route')) {
-    reqUrl.pathname = reqUrl.searchParams.get('__route');
-  }
 
   // CORS
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -1441,34 +1458,55 @@ async function handleRequest(req, res) {
   }
 
   // --- SERVIR ARCHIVOS ESTÁTICOS DE FRONTEND ---
-  let filePath = path.join(PUBLIC_DIR, reqUrl.pathname === '/' ? 'index.html' : reqUrl.pathname);
-
-  // Prevenir Directory Traversal
-  if (!filePath.startsWith(PUBLIC_DIR)) {
-    res.writeHead(403);
-    res.end('Access Denied');
-    return;
+  function findPublicFile(relPath) {
+    const clean = (relPath === '/' ? 'index.html' : relPath).replace(/^\/+/, '');
+    const candidates = [
+      path.join(ROOT_DIR, 'public', clean),
+      path.join(__dirname, 'public', clean),
+      path.join(__dirname, '..', 'public', clean),
+      path.join(ROOT_DIR, clean),
+      path.join(__dirname, clean)
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) {
+        try {
+          if (fs.statSync(c).isFile()) return c;
+        } catch (_) {}
+      }
+    }
+    return null;
   }
 
-  fs.stat(filePath, (err, stats) => {
-    if (err || !stats.isFile()) {
-      // Fallback a index.html para SPA
-      filePath = path.join(PUBLIC_DIR, 'index.html');
-    }
+  let matchedFile = findPublicFile(reqUrl.pathname);
+  if (!matchedFile) {
+    // Fallback a index.html para soportar rutas del cliente (SPA)
+    matchedFile = findPublicFile('index.html');
+  }
 
-    const ext = path.extname(filePath).toLowerCase();
+  if (matchedFile) {
+    const ext = path.extname(matchedFile).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
 
-    fs.readFile(filePath, (readErr, content) => {
+    if (ext === '.html') {
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    } else {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    }
+
+    fs.readFile(matchedFile, (readErr, content) => {
       if (readErr) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Archivo no encontrado');
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Error al leer archivo estático');
         return;
       }
       res.writeHead(200, { 'Content-Type': contentType });
       res.end(content);
     });
-  });
+    return;
+  }
+
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('Archivo no encontrado');
 }
 
 function round2(num) {
