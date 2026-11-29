@@ -1,0 +1,90 @@
+[
+  {
+    "id": "auc-1795746417525",
+    "cardId": "rad-002-167-normal",
+    "cardName": "Banner of Conquest",
+    "code": "RAD-002/167",
+    "tcg": "Riftbound",
+    "rarity": "Common",
+    "finish": "Normal",
+    "domain": "Fury",
+    "condition": "Near Mint (NM)",
+    "imageUrl": "https://product-images.tcgplayer.com/fit-in/437x437/722277.jpg",
+    "startingBid": 45,
+    "currentBid": 50,
+    "minIncrement": 5,
+    "bidCount": 1,
+    "status": "active",
+    "endTime": "2026-11-28T02:26:57.525Z",
+    "highestBidder": "DuelistaTuxtepec",
+    "history": [
+      {
+        "user": "DuelistaTuxtepec",
+        "amount": 50,
+        "time": "2026-11-27T02:26:57.542Z"
+      }
+    ]
+  },
+  {
+    "id": "auc-1795739858753",
+    "cardId": "rad-001-167-normal",
+    "cardName": "Amateur Demolitionist",
+    "code": "RAD-001/167",
+    "tcg": "Riftbound",
+    "rarity": "Common",
+    "finish": "Normal",
+    "domain": "Fury",
+    "condition": "Near Mint (NM)",
+    "imageUrl": "https://product-images.tcgplayer.com/fit-in/437x437/722276.jpg",
+    "startingBid": 45,
+    "currentBid": 50,
+    "minIncrement": 5,
+    "bidCount": 1,
+    "status": "active",
+    "endTime": "2026-11-28T00:37:38.753Z",
+    "highestBidder": "DuelistaTuxtepec",
+    "history": [
+      {
+        "user": "DuelistaTuxtepec",
+        "amount": 50,
+        "time": "2026-11-27T00:37:38.769Z"
+      }
+    ]
+  },
+  {
+    "id": "auc-rad-001",
+    "cardId": "rad-001-167-foil",
+    "cardName": "Amateur Demolitionist (Holo Foil)",
+    "code": "RAD-001/167",
+    "tcg": "Riftbound",
+    "rarity": "Common",
+    "finish": "Foil",
+    "domain": "Fury",
+    "condition": "Near Mint (NM)",
+    "imageUrl": "",
+    "startingBid": 25,
+    "currentBid": 35,
+    "minIncrement": 5,
+    "bidCount": 3,
+    "status": "active",
+    "endTime": "2026-11-28T12:00:00.000Z",
+    "highestBidder": "InvocadorOaxaca",
+    "history": [
+      {
+        "user": "Coleccionista_99",
+        "amount": 25,
+        "time": "2026-11-26T10:00:00.000Z"
+      },
+      {
+        "user": "RiftMaster",
+        "amount": 30,
+        "time": "2026-11-26T12:00:00.000Z"
+      },
+      {
+        "user": "InvocadorOaxaca",
+        "amount": 35,
+        "time": "2026-11-26T14:00:00.000Z"
+      }
+    ]
+  }
+]
