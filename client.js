@@ -221,14 +221,159 @@ const app = {
       }, (err) => {
         console.warn('Error escuchando inventario de Firebase RTDB:', err);
       });
+
+      // Listener en tiempo real para Subastas en Vivo gestionadas desde CRMTux
+      window.tcgRtdb.ref('auctions').on('value', (snapshot) => {
+        const fbAuc = snapshot.val();
+        const all = fbAuc && typeof fbAuc === 'object'
+          ? Object.values(fbAuc).filter(a => a && a.id)
+          : [];
+        all.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+        this.state.allAuctions = all;
+        this.state.auctions = all.filter(a => a.status === 'active');
+
+        const badge = document.getElementById('tabAuctionCount');
+        if (badge) badge.textContent = String(this.state.auctions.length);
+
+        this.renderAuctions();
+        this.syncWonAuctionsToCart();
+      }, (err) => {
+        console.warn('Error escuchando subastas de Firebase RTDB:', err);
+      });
     } catch (e) {
       console.warn('Error iniciando sincronización de inventario Firebase:', e);
+    }
+  },
+
+  safeEmailKey(email) {
+    return String(email || '').toLowerCase().trim().replace(/[@.#$\[\]\/]/g, '_');
+  },
+
+  listenUserNotifications() {
+    if (!window.tcgRtdb) return;
+    const email = this.state.currentUser?.email;
+    if (!email) {
+      this.state.userNotifications = [];
+      this.renderUserNotificationsBanner();
+      return;
+    }
+    const key = this.safeEmailKey(email);
+    if (this._notifListeningKey === key) return;
+    if (this._notifRef) { try { this._notifRef.off(); } catch (_) {} }
+    this._notifListeningKey = key;
+    this._notifRef = window.tcgRtdb.ref(`userNotifications/${key}`);
+    this._notifRef.on('value', (snap) => {
+      const val = snap.val();
+      const list = val && typeof val === 'object' ? Object.values(val) : [];
+      list.sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
+      this.state.userNotifications = list;
+      this.renderUserNotificationsBanner();
+    });
+  },
+
+  async markUserNotificationRead(notifId) {
+    const email = this.state.currentUser?.email;
+    if (!email || !window.tcgRtdb || !notifId) return;
+    const key = this.safeEmailKey(email);
+    await window.tcgRtdb.ref(`userNotifications/${key}/${notifId}`).update({ read: true });
+  },
+
+  renderUserNotificationsBanner() {
+    let container = document.getElementById('userProfileNotificationsBanner');
+    if (!container) {
+      const main = document.querySelector('main') || document.body;
+      container = document.createElement('div');
+      container.id = 'userProfileNotificationsBanner';
+      container.style.cssText = 'max-width:1280px; margin:0.75rem auto 0; padding:0 1rem; display:flex; flex-direction:column; gap:0.5rem;';
+      main.insertBefore(container, main.firstChild);
+    }
+    const unread = (this.state.userNotifications || []).filter(n => !n.read).slice(0, 3);
+    if (unread.length === 0) {
+      container.innerHTML = '';
+      return;
+    }
+    container.innerHTML = unread.map(n => {
+      const isWon = n.type === 'auction_won';
+      const borderCol = isWon ? 'rgba(251,191,36,0.7)' : 'rgba(244,63,94,0.65)';
+      const bgCol = isWon ? 'rgba(251,191,36,0.12)' : 'rgba(244,63,94,0.12)';
+      return `
+        <div style="background:${bgCol}; border:1px solid ${borderCol}; border-radius:12px; padding:0.85rem 1rem; display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap;">
+          <div style="flex:1; min-width:240px;">
+            <div style="font-weight:800; color:#f8fafc; font-size:0.95rem;">${n.title}</div>
+            <div style="color:#cbd5e1; font-size:0.84rem; margin-top:0.2rem;">${n.text}</div>
+          </div>
+          <div style="display:flex; gap:0.5rem; align-items:center;">
+            ${isWon ? `<button type="button" class="btn-primary" style="padding:0.45rem 0.85rem; font-size:0.82rem;" onclick="app.toggleCart(true)">🛒 Ir al Carrito a Pagar</button>` : ''}
+            <button type="button" class="btn-secondary" style="padding:0.4rem 0.7rem; font-size:0.78rem;" onclick="app.markUserNotificationRead('${n.id}')">✓ Entendido</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  },
+
+  syncWonAuctionsToCart() {
+    const email = (this.state.currentUser?.email || '').toLowerCase().trim();
+    const all = this.state.allAuctions || [];
+    const now = Date.now();
+    let changed = false;
+
+    // 1. Retirar del carrito cualquier concepto de subasta que ya expiró (48h), fue cancelada, pagada o no pertenece a este usuario
+    const validWonMap = new Map();
+    if (email) {
+      all.forEach(a => {
+        if (
+          a.status === 'awaiting_payment' &&
+          (a.winnerEmail || '').toLowerCase().trim() === email &&
+          (!a.paymentDeadline || new Date(a.paymentDeadline).getTime() > now)
+        ) {
+          validWonMap.set(a.id, a);
+        }
+      });
+    }
+
+    const beforeLen = this.state.cart.length;
+    this.state.cart = this.state.cart.filter(item => {
+      if (!item.isAuctionLot) return true;
+      return validWonMap.has(item.auctionId);
+    });
+    if (this.state.cart.length !== beforeLen) changed = true;
+
+    // 2. Agregar automáticamente como UN SOLO CONCEPTO cada subasta ganada pendiente de pago
+    validWonMap.forEach((a, aucId) => {
+      const exists = this.state.cart.find(item => item.isAuctionLot && item.auctionId === aucId);
+      if (!exists) {
+        const desc = (a.items || [])
+          .map(it => `${it.quantity || 1}x ${it.name} (${it.code || ''} • ${it.finish || 'Normal'})`)
+          .join(' | ');
+        this.state.cart.unshift({
+          id: `auction-lot-${aucId}`,
+          isAuctionLot: true,
+          auctionId: aucId,
+          name: `🔨 Subasta Ganada: ${a.title || a.cardName}`,
+          code: a.code || 'SUBASTA',
+          finish: 'Lote Subasta',
+          description: desc,
+          auctionItems: a.items || [],
+          paymentDeadline: a.paymentDeadline,
+          priceMXN: Number(a.winningBid || a.currentBid || 0),
+          quantity: 1,
+          stock: 1
+        });
+        changed = true;
+      }
+    });
+
+    if (changed) {
+      this.saveCart();
+      this.updateCartBadge();
+      this.renderCart();
     }
   },
 
   syncStockDeductionToFirebase(items) {
     if (!window.tcgRtdb || !Array.isArray(items)) return;
     items.forEach(item => {
+      if (item.isAuctionLot) return; // Las cartas de subasta ya fueron apartadas al crear la subasta en CRMTux
       const card = this.state.cards.find(x => x.id === item.id);
       if (!card) return;
       const safeKey = String(card.id).replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
@@ -537,13 +682,29 @@ const app = {
 
     if (this.state.auctions.length === 0) {
       grid.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:3rem; color:var(--text-secondary);">
-        🔨 No hay subastas activas en este momento. Las nuevas subastas de cartas raras se publicarán aquí.
+        🔨 No hay subastas activas en este momento. Las nuevas subastas en vivo se publicarán aquí desde nuestra bodega.
       </div>`;
       return;
     }
 
+    const isLoggedIn = Boolean(this.state.currentUser && this.state.currentUser.email);
+
     grid.innerHTML = this.state.auctions.map(auc => {
-      const minNext = auc.bidCount === 0 ? auc.startingBid : (auc.currentBid + auc.minIncrement);
+      const bidCount = Number(auc.bidCount || 0);
+      const currBid = Number(auc.currentBid || auc.startingBid || 0);
+      const minInc = Number(auc.minIncrement || 5);
+      const minNext = bidCount === 0 ? Number(auc.startingBid || currBid) : (currBid + minInc);
+      const lotItems = Array.isArray(auc.items) && auc.items.length > 0
+        ? auc.items
+        : [{ name: auc.cardName, code: auc.code, finish: auc.finish || 'Normal', rarity: auc.rarity || '', quantity: 1 }];
+
+      const itemsListHtml = lotItems.map(it => `
+        <div style="font-size:0.78rem; color:#e2e8f0; display:flex; justify-content:space-between; gap:0.4rem; padding:0.2rem 0; border-bottom:1px dashed rgba(148,163,184,0.15);">
+          <span><strong>${it.quantity || 1}x</strong> ${it.name}</span>
+          <span style="color:#94a3b8; white-space:nowrap;">${it.code || ''} • ${it.finish || 'Normal'}</span>
+        </div>
+      `).join('');
+
       return `
         <article class="auction-card">
           <div class="auction-timer-bar">
@@ -552,36 +713,45 @@ const app = {
           </div>
 
           <div class="tcg-card-art" style="height:170px; margin:1rem 1rem 0; background:${this.getCardGradient(auc.domain, auc.rarity)}">
+            ${auc.imageUrl ? `<img src="${auc.imageUrl}" alt="${auc.title || auc.cardName}" style="position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:0.35; border-radius:inherit;" />` : ''}
             <div class="holo-sheen"></div>
             <div class="tcg-card-art-top">
-              <span class="pill-card-code">${auc.code}</span>
-              <span class="pill-finish">Subasta Especial ✨</span>
+              <span class="pill-card-code">${auc.code || 'SUBASTA'}</span>
+              <span class="pill-finish">${lotItems.length > 1 ? `Lote (${auc.totalCards || lotItems.length} cartas) ✨` : `Subasta Especial ✨`}</span>
             </div>
             <div class="tcg-card-art-bottom">
-              <div class="card-art-name-display">${auc.cardName}</div>
-              <div class="card-art-sub-display">${auc.tcg} • ${auc.domain} • ${auc.finish}</div>
+              <div class="card-art-name-display">${auc.title || auc.cardName}</div>
+              <div class="card-art-sub-display">${auc.tcg || 'Riftbound'} • ${auc.finish || 'Especial'}</div>
             </div>
           </div>
 
           <div class="auction-card-body">
+            <div style="background:rgba(2,6,23,0.45); border:1px solid rgba(148,163,184,0.18); border-radius:8px; padding:0.5rem 0.65rem; margin-bottom:0.75rem; max-height:110px; overflow-y:auto;">
+              <div style="font-size:0.7rem; text-transform:uppercase; color:#fbbf24; font-weight:700; margin-bottom:0.25rem;">Cartas incluidas en este lote:</div>
+              ${itemsListHtml}
+            </div>
+
             <div class="auction-bid-stats">
               <div>
                 <span class="bid-stat-label">Puja Actual:</span>
-                <div class="bid-stat-value">$${auc.currentBid.toFixed(2)} MXN</div>
-                <span class="bid-stat-sub">Por: <strong>${auc.highestBidder}</strong></span>
+                <div class="bid-stat-value">$${currBid.toFixed(2)} MXN</div>
+                <span class="bid-stat-sub">Por: <strong>${auc.highestBidder || 'Sin pujas'}</strong></span>
               </div>
               <div>
                 <span class="bid-stat-label">Puja Mínima Siguiente:</span>
                 <div class="bid-stat-value" style="color:var(--cyan);">$${minNext.toFixed(2)} MXN</div>
-                <span class="bid-stat-sub">${auc.bidCount} ofertas recibidas</span>
+                <span class="bid-stat-sub">${bidCount} oferta${bidCount === 1 ? '' : 's'} • +$${minInc.toFixed(0)}</span>
               </div>
             </div>
 
             <div class="bid-input-row">
-              <input type="number" id="bidInput_${auc.id}" min="${minNext}" step="5" value="${minNext}" />
+              <input type="number" id="bidInput_${auc.id}" min="${minNext}" step="${minInc}" value="${minNext}" />
               <button type="button" class="btn-bid" onclick="app.submitBid('${auc.id}')">
-                🔨 Pujar Ahora
+                ${isLoggedIn ? '🔨 Pujar Ahora' : '🔐 Inicia sesión con Google para Pujar'}
               </button>
+            </div>
+            <div style="font-size:0.72rem; color:#94a3b8; margin-top:0.45rem;">
+              ⏱️ Si ganas, el lote se añadirá a tu carrito como un solo concepto y tendrás <strong>48 horas</strong> para realizar tu pago.
             </div>
           </div>
         </article>
@@ -612,40 +782,57 @@ const app = {
   },
 
   async submitBid(auctionId) {
+    // Requisito obligatorio: Iniciar sesión con cuenta de Google
+    if (!this.state.currentUser || !this.state.currentUser.email) {
+      this.showToast('🔐 Debes iniciar sesión con tu cuenta de Google para participar en subastas.', 'error');
+      this.openAuthModal('client');
+      return;
+    }
+
     const input = document.getElementById(`bidInput_${auctionId}`);
     if (!input) return;
 
     const amount = parseFloat(input.value);
-    const bidderName = this.state.currentUser ? this.state.currentUser.name : (prompt('Ingresa tu nombre o apodo para la puja:', 'Invocador') || 'Coleccionista');
-
-    // Manejo local si se abrió por file:///
-    if (window.location.protocol === 'file:') {
-      const auc = this.state.auctions.find(a => a.id === auctionId);
-      if (auc) {
-        auc.currentBid = amount;
-        auc.bidCount += 1;
-        auc.highestBidder = bidderName;
-        this.renderAuctions();
-        this.showToast(`🎉 ¡Tu puja de $${amount.toFixed(2)} MXN fue colocada con éxito!`);
-      }
-      return;
-    }
+    const bidderName = this.state.currentUser.name || this.state.currentUser.email.split('@')[0];
+    const bidderEmail = this.state.currentUser.email;
 
     try {
-      const res = await fetch('/api/auctions/bid', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ auctionId, amount, bidderName })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        this.showToast(`🎉 ¡Tu puja de $${amount.toFixed(2)} MXN fue colocada con éxito!`);
-        await this.loadCatalog();
-      } else {
-        this.showToast(data.error || 'No se pudo colocar la puja', 'error');
+      if (window.location.protocol !== 'file:') {
+        const res = await fetch('/api/auctions/bid', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ auctionId, amount, bidderName, bidderEmail })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          this.showToast(`🎉 ¡Tu puja de $${amount.toFixed(2)} MXN fue colocada con éxito!`);
+          return;
+        } else {
+          this.showToast(data.error || 'No se pudo colocar la puja', 'error');
+          return;
+        }
       }
-    } catch (e) {
-      this.showToast('Error de conexión al colocar la puja', 'error');
+    } catch (_) {}
+
+    // Fallback directo a Firebase RTDB si el servidor local no respondió
+    if (window.tcgRtdb) {
+      const auc = this.state.auctions.find(a => a.id === auctionId);
+      if (!auc) return;
+      const minNext = (auc.bidCount || 0) === 0 ? Number(auc.startingBid) : (Number(auc.currentBid) + Number(auc.minIncrement || 5));
+      if (isNaN(amount) || amount < minNext) {
+        this.showToast(`La puja mínima es de $${minNext.toFixed(2)} MXN.`, 'error');
+        return;
+      }
+      const history = Array.isArray(auc.history) ? [...auc.history] : [];
+      history.unshift({ user: bidderName, email: bidderEmail, amount, time: new Date().toISOString() });
+      await window.tcgRtdb.ref(`auctions/${auctionId}`).update({
+        currentBid: amount,
+        bidCount: (auc.bidCount || 0) + 1,
+        highestBidder: bidderName,
+        highestBidderEmail: bidderEmail,
+        history
+      });
+      this.showToast(`🎉 ¡Tu puja de $${amount.toFixed(2)} MXN fue colocada con éxito!`);
     }
   },
 
@@ -733,7 +920,26 @@ const app = {
         Tu carrito está vacío. ¡Explora el catálogo y agrega tus cartas de Riftbound!
       </div>`;
     } else {
-      list.innerHTML = this.state.cart.map((item, idx) => `
+      list.innerHTML = this.state.cart.map((item, idx) => {
+        if (item.isAuctionLot) {
+          const deadlineText = item.paymentDeadline
+            ? `⏳ Pagar antes de: ${new Date(item.paymentDeadline).toLocaleString('es-MX')}`
+            : '⏳ Plazo de pago: 48 horas';
+          return `
+            <div class="cart-item-row" style="border:1px solid rgba(251,191,36,0.45); background:rgba(251,191,36,0.08); border-radius:10px; padding:0.7rem;">
+              <div style="flex:1;">
+                <div class="cart-item-title" style="color:#fbbf24;">${item.name}</div>
+                <div class="cart-item-sub" style="color:#e2e8f0; margin-top:0.2rem; line-height:1.35;">${item.description || 'Lote de subasta ganada'}</div>
+                <div style="font-size:0.72rem; color:#fde047; margin-top:0.25rem;">${deadlineText}</div>
+              </div>
+              <div style="font-size:0.78rem; color:#94a3b8; padding:0 0.5rem;">1 Lote</div>
+              <div class="cart-item-price" style="color:#fbbf24;">
+                $${Number(item.priceMXN || 0).toFixed(2)}
+              </div>
+            </div>
+          `;
+        }
+        return `
         <div class="cart-item-row">
           <div>
             <div class="cart-item-title">${item.name}</div>
@@ -748,7 +954,8 @@ const app = {
             $${(item.priceMXN * item.quantity).toFixed(2)}
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
 
     this.updateTotals();
@@ -1549,6 +1756,15 @@ const app = {
   },
 
   updateUserInterface() {
+    if (!this._inSyncWon) {
+      this._inSyncWon = true;
+      try {
+        this.listenUserNotifications();
+        this.syncWonAuctionsToCart();
+      } finally {
+        this._inSyncWon = false;
+      }
+    }
     const modeText = document.getElementById('topBarModeText');
     const authSlot = document.getElementById('topBarAuthSlot');
     const adminNav = document.querySelectorAll('.admin-only');
