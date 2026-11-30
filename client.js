@@ -694,12 +694,30 @@ const app = {
       const currBid = Number(auc.currentBid || auc.startingBid || 0);
       const minInc = Number(auc.minIncrement || 5);
       const minNext = bidCount === 0 ? Number(auc.startingBid || currBid) : (currBid + minInc);
-      const lotItems = Array.isArray(auc.items) && auc.items.length > 0
+      const rawItems = Array.isArray(auc.items) && auc.items.length > 0
         ? auc.items
-        : [{ name: auc.cardName, code: auc.code, finish: auc.finish || 'Normal', rarity: auc.rarity || '', quantity: 1 }];
+        : [{ name: auc.cardName, code: auc.code, finish: auc.finish || 'Normal', rarity: auc.rarity || '', imageUrl: auc.imageUrl || '', quantity: 1, marketPriceMXN: 0 }];
 
-      const itemsListHtml = lotItems.map(it => `
-        <div style="font-size:0.78rem; color:#e2e8f0; display:flex; justify-content:space-between; gap:0.4rem; padding:0.2rem 0; border-bottom:1px dashed rgba(148,163,184,0.15);">
+      // Ordenar de la más cara/importante a la más económica; mostrar máximo 3 en el splash
+      const sortedItems = [...rawItems].sort((a, b) => Number(b.marketPriceMXN || b.priceMXN || 0) - Number(a.marketPriceMXN || a.priceMXN || 0));
+      const topCards = sortedItems.slice(0, 3);
+      const extraRows = sortedItems.length - topCards.length;
+      const totalCardsCount = auc.totalCards || rawItems.reduce((s, it) => s + (Number(it.quantity) || 1), 0);
+
+      const splashThumbsHtml = topCards.map((it, idx) => {
+        const rot = topCards.length === 1 ? 0 : (topCards.length === 2 ? (idx === 0 ? -5 : 5) : (idx === 0 ? -7 : (idx === 1 ? 0 : 7)));
+        const z = idx === 1 ? 3 : (idx === 0 ? 2 : 1);
+        const imgSrc = it.imageUrl || auc.imageUrl || '';
+        return `
+          <div style="position:relative; z-index:${z}; width:${topCards.length === 1 ? '92px' : '72px'}; height:${topCards.length === 1 ? '128px' : '102px'}; border-radius:8px; overflow:hidden; border:1.5px solid rgba(251,191,36,0.65); box-shadow:0 8px 18px rgba(0,0,0,0.6); transform:rotate(${rot}deg); background:linear-gradient(145deg,#1e293b,#0f172a); flex-shrink:0;">
+            ${imgSrc ? `<img src="${imgSrc}" alt="${it.name}" style="width:100%; height:100%; object-fit:cover; display:block;" />` : `<div style="padding:0.35rem; font-size:0.65rem; color:#f8fafc; font-weight:700; display:flex; align-items:center; justify-content:center; height:100%; text-align:center;">${it.name}</div>`}
+            <span style="position:absolute; bottom:3px; right:3px; background:rgba(2,6,23,0.85); color:#fbbf24; font-size:0.62rem; font-weight:800; padding:1px 4px; border-radius:4px;">${it.quantity || 1}x</span>
+          </div>
+        `;
+      }).join('');
+
+      const itemsListHtml = topCards.map(it => `
+        <div style="font-size:0.78rem; color:#e2e8f0; display:flex; justify-content:space-between; gap:0.4rem; padding:0.22rem 0; border-bottom:1px dashed rgba(148,163,184,0.15);">
           <span><strong>${it.quantity || 1}x</strong> ${it.name}</span>
           <span style="color:#94a3b8; white-space:nowrap;">${it.code || ''} • ${it.finish || 'Normal'}</span>
         </div>
@@ -712,23 +730,33 @@ const app = {
             <span class="auction-timer-val" data-endtime="${auc.endTime}">Calculando...</span>
           </div>
 
-          <div class="tcg-card-art" style="height:170px; margin:1rem 1rem 0; background:${this.getCardGradient(auc.domain, auc.rarity)}">
-            ${auc.imageUrl ? `<img src="${auc.imageUrl}" alt="${auc.title || auc.cardName}" style="position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:0.35; border-radius:inherit;" />` : ''}
+          <div class="tcg-card-art" onclick="app.openAuctionDetailModal('${auc.id}')" title="Clic para ver todas las cartas de esta subasta" style="height:195px; margin:1rem 1rem 0; cursor:pointer; background:${this.getCardGradient(auc.domain, auc.rarity)}; position:relative; overflow:hidden;">
             <div class="holo-sheen"></div>
-            <div class="tcg-card-art-top">
+            <div class="tcg-card-art-top" style="position:relative; z-index:4;">
               <span class="pill-card-code">${auc.code || 'SUBASTA'}</span>
-              <span class="pill-finish">${lotItems.length > 1 ? `Lote (${auc.totalCards || lotItems.length} cartas) ✨` : `Subasta Especial ✨`}</span>
+              <span class="pill-finish">${totalCardsCount > 1 ? `Lote (${totalCardsCount} cartas) ✨` : `Subasta Especial ✨`}</span>
             </div>
-            <div class="tcg-card-art-bottom">
-              <div class="card-art-name-display">${auc.title || auc.cardName}</div>
-              <div class="card-art-sub-display">${auc.tcg || 'Riftbound'} • ${auc.finish || 'Especial'}</div>
+            <div style="position:relative; z-index:4; display:flex; align-items:center; justify-content:center; gap:0.35rem; margin-top:0.35rem;">
+              ${splashThumbsHtml}
+            </div>
+            <div class="tcg-card-art-bottom" style="position:relative; z-index:4; margin-top:auto;">
+              <div class="card-art-name-display" style="font-size:0.95rem;">${auc.title || auc.cardName}</div>
+              <div class="card-art-sub-display" style="color:#fde047;">
+                ${extraRows > 0 ? `⭐ Top 3 cartas destacadas (+${extraRows} más) • Clic para ver lista` : `🔍 Clic para ver detalle del lote`}
+              </div>
             </div>
           </div>
 
           <div class="auction-card-body">
-            <div style="background:rgba(2,6,23,0.45); border:1px solid rgba(148,163,184,0.18); border-radius:8px; padding:0.5rem 0.65rem; margin-bottom:0.75rem; max-height:110px; overflow-y:auto;">
-              <div style="font-size:0.7rem; text-transform:uppercase; color:#fbbf24; font-weight:700; margin-bottom:0.25rem;">Cartas incluidas en este lote:</div>
+            <div onclick="app.openAuctionDetailModal('${auc.id}')" style="cursor:pointer; background:rgba(2,6,23,0.45); border:1px solid rgba(148,163,184,0.18); border-radius:8px; padding:0.5rem 0.65rem; margin-bottom:0.75rem;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.25rem;">
+                <span style="font-size:0.7rem; text-transform:uppercase; color:#fbbf24; font-weight:700;">
+                  ${extraRows > 0 ? '⭐ Cartas más importantes del lote:' : 'Cartas incluidas en este lote:'}
+                </span>
+                <span style="font-size:0.7rem; color:#38bdf8; font-weight:700;">Ver todas (${totalCardsCount}) ↗</span>
+              </div>
               ${itemsListHtml}
+              ${extraRows > 0 ? `<div style="font-size:0.74rem; color:#38bdf8; font-weight:600; text-align:center; padding-top:0.35rem;">+ ${extraRows} carta(s) adicional(es) — Clic para ver lista completa</div>` : ''}
             </div>
 
             <div class="auction-bid-stats">
@@ -759,6 +787,108 @@ const app = {
     }).join('');
 
     this.updateAuctionTimers();
+  },
+
+  openAuctionDetailModal(auctionId) {
+    const auc = (this.state.auctions || []).find(a => a.id === auctionId)
+      || (this.state.allAuctions || []).find(a => a.id === auctionId);
+    if (!auc) return;
+
+    let modal = document.getElementById('auctionDetailModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'auctionDetailModal';
+      modal.className = 'modal-overlay';
+      modal.style.cssText = 'position:fixed; inset:0; z-index:9999; background:rgba(2,6,23,0.82); backdrop-filter:blur(6px); display:flex; align-items:center; justify-content:center; padding:1rem;';
+      modal.addEventListener('click', (e) => { if (e.target === modal) this.closeAuctionDetailModal(); });
+      document.body.appendChild(modal);
+    }
+
+    const rawItems = Array.isArray(auc.items) && auc.items.length > 0
+      ? auc.items
+      : [{ name: auc.cardName, code: auc.code, finish: auc.finish || 'Normal', rarity: auc.rarity || '', expansion: auc.tcg || 'Riftbound', imageUrl: auc.imageUrl || '', quantity: 1 }];
+    const sortedItems = [...rawItems].sort((a, b) => Number(b.marketPriceMXN || b.priceMXN || 0) - Number(a.marketPriceMXN || a.priceMXN || 0));
+    const totalCards = auc.totalCards || rawItems.reduce((s, it) => s + (Number(it.quantity) || 1), 0);
+    const bidCount = Number(auc.bidCount || 0);
+    const currBid = Number(auc.currentBid || auc.startingBid || 0);
+    const minInc = Number(auc.minIncrement || 5);
+    const minNext = bidCount === 0 ? Number(auc.startingBid || currBid) : (currBid + minInc);
+    const isLoggedIn = Boolean(this.state.currentUser && this.state.currentUser.email);
+
+    const rowsHtml = sortedItems.map((it, idx) => `
+      <div style="display:flex; align-items:center; gap:0.75rem; padding:0.6rem 0.75rem; background:rgba(30,41,59,0.65); border:1px solid ${idx < 3 ? 'rgba(251,191,36,0.35)' : 'rgba(148,163,184,0.16)'}; border-radius:10px;">
+        <div style="width:44px; height:62px; border-radius:6px; overflow:hidden; background:#0f172a; border:1px solid rgba(148,163,184,0.25); flex-shrink:0; display:flex; align-items:center; justify-content:center;">
+          ${it.imageUrl ? `<img src="${it.imageUrl}" alt="${it.name}" style="width:100%; height:100%; object-fit:cover;" />` : `<span style="font-size:1.1rem;">🃏</span>`}
+        </div>
+        <div style="flex:1; min-width:0;">
+          <div style="font-weight:700; color:#f8fafc; font-size:0.9rem;">
+            <span style="color:#fbbf24;">${it.quantity || 1}x</span> ${it.name}
+            ${idx < 3 && sortedItems.length > 3 ? `<span style="margin-left:0.35rem; font-size:0.66rem; background:rgba(251,191,36,0.2); color:#fbbf24; padding:1px 6px; border-radius:999px;">⭐ Destacada</span>` : ''}
+          </div>
+          <div style="font-size:0.78rem; color:#94a3b8; margin-top:0.15rem;">
+            Código: <strong style="color:#cbd5e1;">${it.code || 'N/A'}</strong> • Acabado: <strong style="color:#38bdf8;">${it.finish || 'Normal'}</strong> • Rareza: ${it.rarity || 'N/A'}${it.expansion ? ` • ${it.expansion}` : ''}
+          </div>
+        </div>
+      </div>
+    `).join('');
+
+    modal.innerHTML = `
+      <div style="width:100%; max-width:640px; max-height:88vh; display:flex; flex-direction:column; background:linear-gradient(155deg,#0f172a,#1e293b); border:1px solid rgba(251,191,36,0.45); border-radius:16px; overflow:hidden; box-shadow:0 24px 60px rgba(0,0,0,0.75);">
+        <div style="padding:1rem 1.25rem; border-bottom:1px solid rgba(148,163,184,0.18); display:flex; justify-content:space-between; align-items:center; gap:0.75rem;">
+          <div>
+            <div style="font-size:0.72rem; font-weight:800; color:#fbbf24; text-transform:uppercase;">🔨 Detalle Completo de Subasta (${totalCards} carta${totalCards === 1 ? '' : 's'})</div>
+            <h3 style="margin:0.15rem 0 0; font-size:1.1rem; color:#f8fafc;">${auc.title || auc.cardName}</h3>
+          </div>
+          <button type="button" onclick="app.closeAuctionDetailModal()" style="background:rgba(148,163,184,0.15); border:none; color:#f8fafc; width:32px; height:32px; border-radius:8px; cursor:pointer; font-size:1rem;">✕</button>
+        </div>
+
+        <div style="padding:0.85rem 1.25rem; background:rgba(2,6,23,0.45); border-bottom:1px solid rgba(148,163,184,0.15); display:grid; grid-template-columns:repeat(3,1fr); gap:0.65rem; font-size:0.8rem;">
+          <div>
+            <div style="color:#94a3b8;">Puja Actual</div>
+            <div style="font-size:1.05rem; font-weight:800; color:#fbbf24;">$${currBid.toFixed(2)} MXN</div>
+            <div style="color:#cbd5e1; font-size:0.74rem;">Líder: ${auc.highestBidder || 'Sin pujas'}</div>
+          </div>
+          <div>
+            <div style="color:#94a3b8;">Siguiente Mínima</div>
+            <div style="font-size:1.05rem; font-weight:800; color:#38bdf8;">$${minNext.toFixed(2)} MXN</div>
+            <div style="color:#cbd5e1; font-size:0.74rem;">${bidCount} oferta(s) • +$${minInc.toFixed(0)}</div>
+          </div>
+          <div>
+            <div style="color:#94a3b8;">Cierre</div>
+            <div class="auction-timer-val" data-endtime="${auc.endTime}" style="font-size:0.95rem; font-weight:800; color:#34d399;">Calculando...</div>
+            <div style="color:#cbd5e1; font-size:0.72rem;">Plazo pago: 48h</div>
+          </div>
+        </div>
+
+        <div style="padding:1rem 1.25rem; overflow-y:auto; flex:1; display:flex; flex-direction:column; gap:0.55rem;">
+          <div style="font-size:0.78rem; color:#cbd5e1; font-weight:700;">📋 Lista de todas las cartas participantes en este lote:</div>
+          ${rowsHtml}
+        </div>
+
+        <div style="padding:0.9rem 1.25rem; border-top:1px solid rgba(148,163,184,0.18); background:rgba(2,6,23,0.55); display:flex; gap:0.6rem; align-items:center; flex-wrap:wrap;">
+          <input type="number" id="modalBidInput_${auc.id}" min="${minNext}" step="${minInc}" value="${minNext}" style="flex:1; min-width:120px; padding:0.6rem 0.8rem; border-radius:8px; border:1px solid rgba(148,163,184,0.3); background:#0f172a; color:#f8fafc; font-weight:700;" />
+          <button type="button" class="btn-bid" style="padding:0.65rem 1.1rem;" onclick="app.submitBidFromModal('${auc.id}')">
+            ${isLoggedIn ? '🔨 Pujar por este Lote' : '🔐 Inicia sesión con Google para Pujar'}
+          </button>
+        </div>
+      </div>
+    `;
+    modal.classList.remove('hidden');
+    modal.style.display = 'flex';
+    this.updateAuctionTimers();
+  },
+
+  closeAuctionDetailModal() {
+    const modal = document.getElementById('auctionDetailModal');
+    if (modal) modal.style.display = 'none';
+  },
+
+  async submitBidFromModal(auctionId) {
+    const modalInput = document.getElementById(`modalBidInput_${auctionId}`);
+    const cardInput = document.getElementById(`bidInput_${auctionId}`);
+    if (modalInput && cardInput) cardInput.value = modalInput.value;
+    await this.submitBid(auctionId);
+    this.closeAuctionDetailModal();
   },
 
   updateAuctionTimers() {
