@@ -185,7 +185,7 @@
     <div class="container">
       <div class="tcg-catalog-bar">
         <div id="tcgCatalogDynamicBar" style="display:flex; gap:0.75rem; flex-wrap:wrap; flex:1;">
-          <div class="tcg-active-pill" id="tcgPillRiftbound" onclick="app.selectTCG('riftbound')" style="cursor:pointer; flex:1; min-width:250px;">
+          <div class="tcg-active-pill active" id="tcgPillRiftbound" onclick="app.selectTCG('riftbound')" style="cursor:pointer; flex:1; min-width:250px;">
             <span class="tcg-pill-glow"></span>
             <span class="tcg-pill-icon">⚔️</span>
             <div class="tcg-pill-text">
@@ -193,6 +193,15 @@
               <small>Catálogo Activo • Bodega Tuxtepec</small>
             </div>
             <span class="tcg-status-badge active-status" id="tcgBadgeRiftbound">Explorando Ahora</span>
+          </div>
+          <div class="tcg-active-pill" id="tcgPillHeroes" onclick="app.selectTCG('heroes')" style="cursor:pointer; flex:1; min-width:250px; opacity:0.85; border-color:rgba(148,163,184,0.3);">
+            <span class="tcg-pill-glow"></span>
+            <span class="tcg-pill-icon">🛡️</span>
+            <div class="tcg-pill-text">
+              <strong>Choque de Héroes</strong>
+              <small>Catálogo Activo • 723 cartas</small>
+            </div>
+            <span class="tcg-status-badge" id="tcgBadgeHeroes">Ver Catálogo</span>
           </div>
         </div>
       </div>

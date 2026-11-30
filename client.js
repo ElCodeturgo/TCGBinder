@@ -60,9 +60,37 @@ const app = {
     }
   },
 
+  saveUserSession(user) {
+    if (!user || !user.email) return;
+    try {
+      const data = JSON.stringify(user);
+      localStorage.setItem('tcgbinder_active_user', data);
+      sessionStorage.setItem('tcgbinder_active_user', data);
+    } catch (_) {}
+  },
+
+  loadUserSession() {
+    try {
+      const saved = localStorage.getItem('tcgbinder_active_user') || sessionStorage.getItem('tcgbinder_active_user');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && parsed.email) return parsed;
+      }
+    } catch (_) {}
+    return null;
+  },
+
+  clearUserSession() {
+    try {
+      localStorage.removeItem('tcgbinder_active_user');
+      sessionStorage.removeItem('tcgbinder_active_user');
+    } catch (_) {}
+  },
+
   async init() {
-    // 1. Siempre iniciar en modo Visitante / Guest
-    this.state.currentUser = null;
+    // 1. Restaurar sesión activa guardada (Google o Admin) para que nunca se cierre al refrescar la página
+    this.state.currentUser = this.loadUserSession();
+    this.initFirebaseAuthPersistence();
     this.updateUserInterface();
 
     // 2. Cargar carrito guardado si existe
@@ -96,6 +124,7 @@ const app = {
         this.closePaymentInstructionsModal();
         this.closeUserProfile();
         this.closeSpeiValidationModal();
+        this.closeCheckoutDataModal();
         this.closeUserMenu();
         this.toggleCart(false);
       }
@@ -109,25 +138,106 @@ const app = {
     });
   },
 
+  initFirebaseAuthPersistence() {
+    if (!window.tcgAuth || typeof firebase === 'undefined') return;
+    try {
+      if (firebase.auth && firebase.auth.Auth && firebase.auth.Auth.Persistence) {
+        window.tcgAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
+      }
+      window.tcgAuth.onAuthStateChanged((fbUser) => {
+        if (fbUser && fbUser.email && !this.state.currentUser) {
+          this.state.currentUser = {
+            role: 'cliente',
+            email: fbUser.email,
+            name: fbUser.displayName || fbUser.email.split('@')[0],
+            avatar: fbUser.photoURL || '',
+            uid: fbUser.uid,
+            authMethod: 'google_firebase'
+          };
+          this.updateUserInterface();
+        }
+      });
+    } catch (e) {
+      console.warn('Error configurando persistencia de Google Auth:', e);
+    }
+  },
+
+  updateAuctionBadgeUI() {
+    const count = (this.state.auctions || []).filter(a => a && a.status === 'active').length;
+    ['navAuctionCount', 'tabAuctionCount'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.textContent = String(count);
+        el.classList.toggle('hidden', count === 0);
+      }
+    });
+  },
+
+  renderAvailableTcgPills() {
+    const bar = document.getElementById('tcgCatalogDynamicBar');
+    if (!bar) return;
+
+    // Contabilizar cartas de cada TCG (manteniendo fijos e interactivos Riftbound y Choque de Héroes)
+    const cards = this.state.cards || [];
+    const tcgStats = new Map();
+    tcgStats.set('riftbound', { key: 'riftbound', label: 'Riftbound TCG', inStock: 0, total: 0 });
+    tcgStats.set('heroes', { key: 'heroes', label: 'Choque de Héroes', inStock: 0, total: 0 });
+
+    cards.forEach(c => {
+      const rawTcg = (c.tcg || 'Riftbound').trim().toLowerCase();
+      const key = rawTcg.includes('choque') ? 'heroes'
+        : (rawTcg.includes('riftbound') ? 'riftbound' : rawTcg);
+      const cur = tcgStats.get(key) || { key, label: rawTcg, inStock: 0, total: 0 };
+      cur.total += 1;
+      if ((parseInt(c.stock, 10) || 0) > 0 && !c.inAuction) {
+        cur.inStock += 1;
+      }
+      tcgStats.set(key, cur);
+    });
+
+    const activeKey = this.state.selectedTCG || 'riftbound';
+    const icons = { riftbound: '⚔️', heroes: '🛡️', pokemon: '🔴', 'pokémon': '🔴', 'yu-gi-oh!': '⚡', 'magic: the gathering': '🔮' };
+
+    bar.innerHTML = Array.from(tcgStats.values()).map(info => {
+      const isAct = info.key === activeKey;
+      const icon = icons[info.key] || '🎴';
+      const stockSub = info.inStock > 0 
+        ? `${info.inStock} cartas disponibles en bodega` 
+        : `${info.total || 723} cartas en catálogo`;
+      return `
+        <div class="tcg-active-pill ${isAct ? 'active' : ''}" onclick="app.selectTCG('${info.key}')" style="cursor:pointer; flex:1; min-width:250px; opacity:${isAct ? '1' : '0.85'}; ${isAct ? 'border-color:var(--cyan); box-shadow:0 0 15px rgba(56,189,248,0.25);' : 'border-color:rgba(148,163,184,0.3);'}">
+          <span class="tcg-pill-glow"></span>
+          <span class="tcg-pill-icon">${icon}</span>
+          <div class="tcg-pill-text">
+            <strong>${info.label}</strong>
+            <small>${stockSub}</small>
+          </div>
+          <span class="tcg-status-badge ${isAct ? 'active-status' : ''}">${isAct ? 'Explorando Ahora' : 'Ver Catálogo'}</span>
+        </div>
+      `;
+    }).join('');
+  },
+
   // --- Carga del Catálogo desde Backend o Embebido Local ---
   processCatalogData(data) {
     this.state.cards = (data.singles || []).map(c => {
+      const isChoque = (c.tcg || '').toLowerCase().includes('choque');
       const isFoil = (c.finish || '').toLowerCase().includes('foil') || (c.finish || '').toLowerCase().includes('holo');
       return {
         ...c,
-        priceMXN: roundPriceCustom(c.priceMXN, isFoil)
+        priceMXN: isChoque ? Math.max(5, Number(c.priceMXN || 5)) : roundPriceCustom(c.priceMXN, isFoil)
       };
     });
-    this.state.auctions = data.auctions || [];
+    this.state.auctions = (data.auctions || []).filter(a => a && a.status === 'active');
     if (data.store) {
       this.state.bankInfo = data.store.bankInfo || this.state.bankInfo;
       const clabeElem = document.getElementById('bankClabeDisplay');
       if (clabeElem) clabeElem.textContent = this.state.bankInfo.clabe;
     }
 
-    const navAuc = document.getElementById('navAuctionCount');
-    if (navAuc) navAuc.textContent = this.state.auctions.length;
-
+    this.updateAuctionBadgeUI();
+    this.renderAvailableTcgPills();
+    this.updateExpansionChipsForActiveTcg();
     this.updateStockToggleUI();
     this.initSpotlightBanner();
     this.applyFilters();
@@ -217,6 +327,7 @@ const app = {
           }
         });
 
+        this.renderAvailableTcgPills();
         this.updateExpansionChipsForActiveTcg();
         this.updateStockToggleUI();
         this.initSpotlightBanner();
@@ -237,9 +348,7 @@ const app = {
         this.state.allAuctions = all;
         this.state.auctions = all.filter(a => a.status === 'active');
 
-        const badge = document.getElementById('tabAuctionCount');
-        if (badge) badge.textContent = String(this.state.auctions.length);
-
+        this.updateAuctionBadgeUI();
         this.renderAuctions();
         this.syncWonAuctionsToCart();
       }, (err) => {
@@ -414,9 +523,9 @@ const app = {
 
   isCardInActiveTcg(card) {
     const active = this.state.selectedTCG || 'riftbound';
-    const isChoque = (card?.tcg || '').toLowerCase().includes('choque');
-    if (active === 'heroes') return isChoque;
-    return !isChoque;
+    const rawTcg = (card?.tcg || 'Riftbound').trim().toLowerCase();
+    const cardKey = rawTcg.includes('choque') ? 'heroes' : (rawTcg.includes('riftbound') ? 'riftbound' : rawTcg);
+    return cardKey === active;
   },
 
   updateStockToggleUI() {
@@ -458,8 +567,8 @@ const app = {
       // Excluir cartas que estén actualmente en subasta
       if (c.inAuction) return false;
 
-      // REGLA SOLICITADA: Mostrar ÚNICAMENTE cartas con existencia física en inventario (>0)
-      if ((c.stock || 0) <= 0) return false;
+      // Si el filtro de 'Solo En Bodega' está activo, excluir cartas sin stock
+      if (this.state.inStockOnly && (c.stock || 0) <= 0) return false;
 
       // 1. Búsqueda por texto (nombre, código o tipo)
       if (search) {
@@ -680,41 +789,23 @@ const app = {
   },
 
   selectTCG(tcgId) {
-    if (tcgId !== 'riftbound' && tcgId !== 'heroes') {
-      this.showToast(`El catálogo de cartas para este TCG se habilitará próximamente.`, 'info');
-      return;
-    }
     this.state.selectedTCG = tcgId;
     this.state.filterSet = 'ALL';
     this.state.filterDomain = 'ALL';
     this.state.currentPage = 1;
 
-    // Actualizar estilos de los botones de TCG activos
-    const pillRift = document.getElementById('tcgPillRiftbound');
-    const pillHeroes = document.getElementById('tcgPillHeroes');
-    const badgeRift = document.getElementById('tcgBadgeRiftbound');
-    const badgeHeroes = document.getElementById('tcgBadgeHeroes');
-
-    if (pillRift && pillHeroes) {
-      const isRift = tcgId === 'riftbound';
-      pillRift.style.opacity = isRift ? '1' : '0.78';
-      pillRift.style.borderColor = isRift ? '' : 'rgba(148,163,184,0.3)';
-      pillHeroes.style.opacity = isRift ? '0.78' : '1';
-      pillHeroes.style.borderColor = isRift ? 'rgba(148,163,184,0.3)' : 'rgba(251,191,36,0.75)';
-      if (badgeRift) {
-        badgeRift.textContent = isRift ? 'Explorando Ahora' : 'Ver Catálogo';
-        badgeRift.className = isRift ? 'tcg-status-badge active-status' : 'tcg-status-badge';
-      }
-      if (badgeHeroes) {
-        badgeHeroes.textContent = isRift ? 'Ver Catálogo' : 'Explorando Ahora';
-        badgeHeroes.className = isRift ? 'tcg-status-badge' : 'tcg-status-badge active-status';
-      }
+    // Si se selecciona Choque de Héroes y aún no tiene stock físico asignado en bodega,
+    // desactivar inStockOnly para que el usuario pueda explorar las 723 cartas del catálogo
+    const countInStock = (this.state.cards || []).filter(c => this.isCardInActiveTcg(c) && (c.stock || 0) > 0).length;
+    if (countInStock === 0) {
+      this.state.inStockOnly = false;
     }
 
     // Mostrar u ocultar barra de dominios/colores exclusivos de Riftbound
     const colorRow = document.getElementById('colorChipsBar')?.closest('.filter-row-group') || document.getElementById('colorChipsBar');
-    if (colorRow) colorRow.style.display = tcgId === 'heroes' ? 'none' : '';
+    if (colorRow) colorRow.style.display = tcgId === 'riftbound' ? '' : 'none';
 
+    this.renderAvailableTcgPills();
     this.updateExpansionChipsForActiveTcg();
     this.updateStockToggleUI();
     this.initSpotlightBanner();
@@ -1316,13 +1407,42 @@ const app = {
     const shipping = this.state.deliveryMethod === 'pickup' ? 0 : this.state.shippingCost;
     const total = subtotal + shipping;
 
+    const drawerSubElem = document.getElementById('cartDrawerSubtotal');
     const subElem = document.getElementById('cartSubtotal');
     const shipElem = document.getElementById('cartShippingCost');
     const totElem = document.getElementById('cartTotal');
 
+    if (drawerSubElem) drawerSubElem.textContent = `$${subtotal.toFixed(2)} MXN`;
     if (subElem) subElem.textContent = `$${subtotal.toFixed(2)} MXN`;
     if (shipElem) shipElem.textContent = `$${shipping.toFixed(2)} MXN`;
     if (totElem) totElem.textContent = `$${total.toFixed(2)} MXN`;
+  },
+
+  openCheckoutDataModal() {
+    if (this.state.cart.length === 0) {
+      this.showToast('Tu carrito está vacío. Agrega cartas antes de continuar.', 'info');
+      return;
+    }
+    if (!this.state.currentUser) {
+      this.showToast('🔒 Inicia sesión con tu cuenta de Google para continuar con el pago.', 'info');
+      this.openAuthModal('client');
+      return;
+    }
+    this.toggleCart(false);
+    this.updateTotals();
+    this.updateUserInterface();
+    const modal = document.getElementById('checkoutDataModal');
+    if (modal) modal.classList.remove('hidden');
+  },
+
+  closeCheckoutDataModal() {
+    const modal = document.getElementById('checkoutDataModal');
+    if (modal) modal.classList.add('hidden');
+  },
+
+  backToCartFromCheckout() {
+    this.closeCheckoutDataModal();
+    this.toggleCart(true);
   },
 
   copyClabe() {
@@ -1542,17 +1662,17 @@ const app = {
       if (res.ok && data.success) {
         // 1. Descontar stock localmente en tiempo real para que las cartas agotadas desaparezcan de inmediato
         (data.order.items || []).forEach(item => {
+          if (item.isAuctionLot) return;
           const c = this.state.cards.find(x => x.id === item.id);
           if (c) c.stock = Math.max(0, (c.stock || 0) - item.quantity);
         });
+        this.renderAvailableTcgPills();
         this.applyFilters();
         this.updateStockToggleUI();
         this.initSpotlightBanner();
 
-        // 2. Guardar pedido en Mis Pedidos y Mensajes
+        // 2. Guardar pedido en Mis Pedidos y Mensajes (el backend ya descontó stock y vendorCopies en Firebase)
         this.saveOrderLocally(data.order);
-        // Sincronización en la nube con Firebase (RTDB + Firestore) y descuento de stock
-        this.syncStockDeductionToFirebase(data.order.items);
         if (window.tcgRtdb) {
           try {
             window.tcgRtdb.ref('orders/' + data.order.folio).set({
@@ -1573,10 +1693,11 @@ const app = {
           this.state.bankInfo = { ...this.state.bankInfo, ...data.bankInfo };
         }
 
-        // 3. Limpiar carrito
+        // 3. Limpiar carrito y cerrar modal emergente de datos
         this.state.cart = [];
         this.saveCart();
         this.updateCartBadge();
+        this.closeCheckoutDataModal();
         this.toggleCart(false);
 
         // 4. Mostrar modal correspondiente según el método de pago elegido
@@ -1588,15 +1709,224 @@ const app = {
           this.showToast('🏬 ¡Pedido registrado para entrega y pago en tienda!');
         }
       } else {
-        this.showToast(data.error || 'Error al procesar el pedido.', 'error');
+        // Si el backend falló por caché vieja pero Firebase RTDB tiene stock real, procesar directo contra Firebase
+        const errText = data.error || '';
+        if (window.tcgRtdb && (errText.includes('Stock disponible') || errText.includes('no fue encontrada'))) {
+          const fbFallbackOk = await this.completeCheckoutViaFirebase(orderPayload);
+          if (fbFallbackOk) return;
+        }
+        this.showToast(errText || 'Error al procesar el pedido.', 'error');
       }
     } catch (e) {
+      if (window.tcgRtdb) {
+        const fbFallbackOk = await this.completeCheckoutViaFirebase(orderPayload);
+        if (fbFallbackOk) return;
+      }
       this.showToast('Error de conexión al enviar el pedido.', 'error');
     } finally {
       if (btnSubmit) {
         btnSubmit.disabled = false;
         btnSubmit.innerHTML = '<span>💳 Realizar Pago</span>';
       }
+    }
+  },
+
+  async completeCheckoutViaFirebase(orderPayload) {
+    if (!window.tcgRtdb) return false;
+    try {
+      const validatedItems = [];
+      let subtotal = 0;
+      const pendingUpdates = [];
+      const paidAuctionIds = [];
+
+      for (const item of (orderPayload.items || [])) {
+        if (item.isAuctionLot && item.auctionId) {
+          const aucSnap = await window.tcgRtdb.ref(`auctions/${item.auctionId}`).once('value');
+          const auc = aucSnap.val();
+          if (!auc || auc.status !== 'awaiting_payment') {
+            this.showToast(`La subasta "${item.name}" ya no está disponible para pago.`, 'error');
+            return true;
+          }
+          const lotPrice = Number(auc.winningBid || auc.currentBid || item.priceMXN || 0);
+          subtotal += lotPrice;
+          paidAuctionIds.push(auc.id);
+          validatedItems.push({
+            id: `auction-lot-${auc.id}`,
+            isAuctionLot: true,
+            auctionId: auc.id,
+            code: auc.code || 'SUBASTA',
+            name: `Subasta Ganada: ${auc.title || auc.cardName}`,
+            finish: 'Lote Subasta',
+            rarity: 'Subasta',
+            quantity: 1,
+            unitPriceMXN: lotPrice,
+            itemTotalMXN: lotPrice,
+            auctionItems: auc.items || []
+          });
+          continue;
+        }
+
+        let safeKey = String(item.id || item.code || '').replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
+        let snap = await window.tcgRtdb.ref(`inventory/${safeKey}`).once('value');
+        let fbCard = snap.val();
+        if (!fbCard && safeKey.includes('-')) {
+          const alt = safeKey.replace(/-/g, '_');
+          const s2 = await window.tcgRtdb.ref(`inventory/${alt}`).once('value');
+          if (s2.val()) { fbCard = s2.val(); safeKey = alt; }
+        } else if (!fbCard && safeKey.includes('_')) {
+          const alt = safeKey.replace(/_/g, '-');
+          const s2 = await window.tcgRtdb.ref(`inventory/${alt}`).once('value');
+          if (s2.val()) { fbCard = s2.val(); safeKey = alt; }
+        }
+        if (!fbCard) return false;
+
+        const qty = parseInt(item.quantity || 1, 10);
+        const liveStock = Array.isArray(fbCard.vendorCopies) && fbCard.vendorCopies.length > 0
+          ? fbCard.vendorCopies.reduce((s, cp) => s + (parseInt(cp.quantity, 10) || 0), 0)
+          : (parseInt(fbCard.stock, 10) || 0);
+
+        if (liveStock < qty) {
+          this.showToast(`No hay suficiente existencia de ${fbCard.name}. Stock disponible: ${liveStock}`, 'error');
+          return true;
+        }
+
+        const copies = Array.isArray(fbCard.vendorCopies) && fbCard.vendorCopies.length > 0
+          ? fbCard.vendorCopies.map(cp => ({ ...cp }))
+          : [{ vendor: fbCard.vendedor || 'Cesar', quantity: liveStock, dateAdded: new Date().toISOString() }];
+        let needed = qty;
+        let vIdx = 0;
+        let guard = 0;
+        while (needed > 0 && guard < 1000) {
+          guard++;
+          const cp = copies[vIdx % copies.length];
+          if ((parseInt(cp.quantity, 10) || 0) > 0) { cp.quantity -= 1; needed -= 1; }
+          vIdx++;
+          if (copies.every(x => (parseInt(x.quantity, 10) || 0) <= 0)) break;
+        }
+        const newStock = copies.reduce((s, cp) => s + (parseInt(cp.quantity, 10) || 0), 0);
+        pendingUpdates.push({ safeKey, newStock, copies, cardId: fbCard.id || item.id });
+
+        const unitPrice = Number(fbCard.priceMXN || item.priceMXN || 5);
+        subtotal += unitPrice * qty;
+        validatedItems.push({
+          id: fbCard.id || item.id,
+          tcg: fbCard.tcg || item.tcg || 'Riftbound',
+          code: fbCard.code || item.code || '',
+          name: fbCard.name,
+          finish: fbCard.finish || 'Normal',
+          rarity: fbCard.rarity || 'Common',
+          quantity: qty,
+          unitPriceMXN: unitPrice,
+          itemTotalMXN: unitPrice * qty
+        });
+      }
+
+      for (const up of pendingUpdates) {
+        await window.tcgRtdb.ref(`inventory/${up.safeKey}`).update({
+          stock: up.newStock,
+          vendorCopies: up.copies,
+          updatedAt: new Date().toISOString()
+        });
+        const localC = this.state.cards.find(x => x.id === up.cardId);
+        if (localC) localC.stock = up.newStock;
+      }
+
+      const folio = `TCG-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let randStr = '';
+      for (let i = 0; i < 4; i++) randStr += chars.charAt(Math.floor(Math.random() * chars.length));
+      const paymentConcept = `TCG-${randStr}`;
+      const sCost = orderPayload.deliveryMethod === 'pickup' ? 0 : Number(orderPayload.shippingCost || 0);
+      const total = subtotal + sCost;
+      const methodOfPayment = orderPayload.paymentMethod || 'transfer';
+
+      const newOrder = {
+        folio,
+        paymentConcept,
+        createdAt: new Date().toISOString(),
+        status: methodOfPayment === 'cash' ? 'PENDIENTE_ENTREGA' : 'PENDIENTE_PAGO_TRANSFERENCIA',
+        paymentMethod: methodOfPayment,
+        customerName: orderPayload.customer.name,
+        customerPhone: orderPayload.customer.phone,
+        customerEmail: orderPayload.customer.email || '',
+        deliveryMethod: orderPayload.deliveryMethod || 'pickup',
+        carrier: orderPayload.carrier || 'Mexpost',
+        destinationCP: orderPayload.destinationCP || '68314',
+        shippingAddress: orderPayload.shippingAddress || '',
+        shippingCost: sCost,
+        subtotal: Math.round(subtotal * 100) / 100,
+        total: Math.round(total * 100) / 100,
+        items: validatedItems,
+        messages: [{
+          id: `msg-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          title: methodOfPayment === 'cash' ? '🏬 Pedido Registrado (Entrega en Tienda)' : '⏳ Pedido Registrado (Esperando Transferencia)',
+          text: `Tu pedido #${folio} por $${total.toFixed(2)} MXN ha sido registrado y tus cartas ya están apartadas.`,
+          type: 'info'
+        }]
+      };
+
+      await window.tcgRtdb.ref(`orders/${folio}`).set(newOrder);
+      for (const aucId of paidAuctionIds) {
+        await window.tcgRtdb.ref(`auctions/${aucId}`).update({
+          status: 'paid_ordered',
+          orderFolio: folio,
+          paidOrderedAt: new Date().toISOString()
+        });
+      }
+
+      try {
+        const cfgSnap = await window.tcgRtdb.ref('config/settings').once('value');
+        const cfg = cfgSnap.val() || {};
+        if (cfg.bankInfo) this.state.bankInfo = { ...this.state.bankInfo, ...cfg.bankInfo, paymentConcept, total, folio };
+        const botToken = cfg.telegram?.botToken || '9159740611:AAHd7Ue710lF7qWuSUVGQ_cU6iBCLlXS5jc';
+        const chatId = cfg.telegram?.chatId || '-5397611658';
+        const itemsText = validatedItems.map(i => {
+          if (i.isAuctionLot && Array.isArray(i.auctionItems)) {
+            const sub = i.auctionItems.map(s => `   └ ${s.quantity || 1}x ${s.name} (${s.code} • ${s.finish})`).join('\n');
+            return `• 🔨 <b>${i.name}</b> — $${Number(i.itemTotalMXN).toFixed(2)} MXN\n${sub}`;
+          }
+          return `• <b>${i.quantity}x</b> ${i.name} (<i>${i.code}</i>) - ${i.finish} — $${Number(i.itemTotalMXN).toFixed(2)} MXN`;
+        }).join('\n');
+        const htmlMsg = `⚡ <b>¡NUEVO PEDIDO REGISTRADO EN TCGBINDER!</b> ⚡\n━━━━━━━━━━━━━━━━━━━━━━\n📋 <b>Folio:</b> <code>#${folio}</code>\n👤 <b>Cliente:</b> ${newOrder.customerName}\n📱 <b>Tel:</b> ${newOrder.customerPhone}\n✉️ <b>Correo:</b> ${newOrder.customerEmail}\n🚚 <b>Entrega:</b> ${newOrder.deliveryMethod === 'pickup' ? 'En Tienda Tuxtepec' : `${newOrder.carrier} (CP ${newOrder.destinationCP}) - ${newOrder.shippingAddress}`}\n💳 <b>Pago:</b> ${methodOfPayment === 'transfer' ? `Transferencia SPEI (Concepto: <code>${paymentConcept}</code>)` : 'Efectivo en Tienda'}\n\n🃏 <b>CARTAS APARTADAS:</b>\n${itemsText}\n\n💰 <b>TOTAL: $${total.toFixed(2)} MXN</b>`;
+        await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: htmlMsg,
+            parse_mode: 'HTML',
+            reply_markup: {
+              inline_keyboard: [[
+                { text: '✅ Pedido Autorizado (Mandar a PDV)', callback_data: `auth_order_${folio}` },
+                { text: '❌ Rechazar', callback_data: `reject_order_${folio}` }
+              ]]
+            }
+          })
+        });
+      } catch (_) {}
+
+      this.saveOrderLocally(newOrder);
+      this.state.cart = [];
+      this.saveCart();
+      this.updateCartBadge();
+      this.closeCheckoutDataModal();
+      this.toggleCart(false);
+      this.renderAvailableTcgPills();
+      this.applyFilters();
+      this.updateStockToggleUI();
+      this.initSpotlightBanner();
+
+      if (methodOfPayment === 'transfer') {
+        this.openPaymentInstructionsModal(newOrder);
+      } else {
+        this.showOrderSuccessModal(newOrder);
+      }
+      this.showToast('✅ ¡Pedido registrado con éxito!');
+      return true;
+    } catch (err) {
+      console.error('Error en fallback directo Firebase checkout:', err);
+      return false;
     }
   },
 
@@ -1676,25 +2006,27 @@ const app = {
           authMethod: 'google_firebase'
         };
 
-        if (window.location.protocol === 'file:') {
-          this.state.currentUser = payload;
-          this.closeAuthModal();
-          this.updateUserInterface();
-          this.showToast(`Bienvenido con Google, ${payload.name}.`);
-          return;
-        }
+        // Guardar de inmediato en estado y almacenamiento persistente (localStorage y sessionStorage)
+        this.state.currentUser = payload;
+        this.saveUserSession(payload);
+        this.closeAuthModal();
+        this.updateUserInterface();
+        this.showToast(`Bienvenido con Google, ${payload.name}.`);
 
-        const res = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        const data = await res.json();
-        if (res.ok) {
-          this.state.currentUser = data.user || payload;
-          this.closeAuthModal();
-          this.updateUserInterface();
-          this.showToast(`Bienvenido con Google, ${this.state.currentUser.name}.`);
+        if (window.location.protocol !== 'file:') {
+          try {
+            const res = await fetch('/api/auth/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (res.ok && data && data.user) {
+              this.state.currentUser = { ...payload, ...data.user };
+              this.saveUserSession(this.state.currentUser);
+              this.updateUserInterface();
+            }
+          } catch (_) {}
         }
         return;
       } catch (err) {
@@ -1958,11 +2290,18 @@ const app = {
 
   logout() {
     this.state.currentUser = null;
+    this.clearUserSession();
+    if (window.tcgAuth) {
+      try { window.tcgAuth.signOut().catch(() => {}); } catch (_) {}
+    }
     this.updateUserInterface();
     this.showToast('Sesión cerrada. Regresaste a modo Visitante / Guest.');
   },
 
   updateUserInterface() {
+    if (this.state.currentUser && this.state.currentUser.email) {
+      this.saveUserSession(this.state.currentUser);
+    }
     if (!this._inSyncWon) {
       this._inSyncWon = true;
       try {
@@ -2416,12 +2755,15 @@ const app = {
   // BANNER ROTATIVO: TOP 5 CARTAS MÁS VALIOSAS EN EXISTENCIA (SEPARADO POR TCG)
   // ========================================================
   initSpotlightBanner() {
-    // 1. Filtrar ÚNICAMENTE cartas del TCG seleccionado actualmente (nunca mezclar TCGs)
-    const inStock = (this.state.cards || []).filter(c => this.isCardInActiveTcg(c) && (c.stock || 0) > 0 && !c.inAuction);
+    // 1. Filtrar cartas del TCG seleccionado actualmente (priorizar cartas con stock, si no hay, mostrar joyas del catálogo)
+    let candidateCards = (this.state.cards || []).filter(c => this.isCardInActiveTcg(c) && (c.stock || 0) > 0 && !c.inAuction);
+    if (candidateCards.length === 0) {
+      candidateCards = (this.state.cards || []).filter(c => this.isCardInActiveTcg(c) && !c.inAuction);
+    }
     // Ordenar de mayor a menor precio en MXN (desempate por stock)
-    inStock.sort((a, b) => (Number(b.priceMXN || 0) - Number(a.priceMXN || 0)) || ((b.stock || 0) - (a.stock || 0)));
+    candidateCards.sort((a, b) => (Number(b.priceMXN || 0) - Number(a.priceMXN || 0)) || ((b.stock || 0) - (a.stock || 0)));
 
-    this.state.spotlightTopCards = inStock.slice(0, 5);
+    this.state.spotlightTopCards = candidateCards.slice(0, 5);
     this.state.spotlightIndex = 0;
     this.state.spotlightProgressPct = 0;
 
