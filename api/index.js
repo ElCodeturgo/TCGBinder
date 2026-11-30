@@ -87,6 +87,34 @@ function saveJSON(filePath, data) {
   }
 }
 
+const FIREBASE_DB_HOST = 'tcgbinderdb-default-rtdb.firebaseio.com';
+const DEFAULT_TELEGRAM_TOKEN = '9159740611:AAHd7Ue710lF7qWuSUVGQ_cU6iBCLlXS5jc';
+const DEFAULT_TELEGRAM_CHAT_ID = '-5397611658';
+
+function firebaseRequest(method, fbPath, data = null) {
+  return new Promise((resolve) => {
+    const body = data !== null ? JSON.stringify(data) : null;
+    const options = {
+      hostname: FIREBASE_DB_HOST,
+      port: 443,
+      path: fbPath,
+      method,
+      headers: body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}
+    };
+    const req = https.request(options, (res) => {
+      let raw = '';
+      res.on('data', c => raw += c);
+      res.on('end', () => {
+        try { resolve(JSON.parse(raw)); } catch (_) { resolve(null); }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.setTimeout(5000, () => { try { req.destroy(); } catch (_) {} resolve(null); });
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
 // Configuración inicial de la tienda y bot
 let settings = loadJSON(SETTINGS_FILE, {
   storeName: 'TCGBinder Tuxtepec Central',
@@ -95,8 +123,8 @@ let settings = loadJSON(SETTINGS_FILE, {
   storePhone: '+52 1 229 210 5146',
   exchangeRate: DEFAULT_USD_TO_MXN,
   telegram: {
-    botToken: process.env.TELEGRAM_BOT_TOKEN || '',
-    chatId: process.env.TELEGRAM_CHAT_ID || '',
+    botToken: process.env.TELEGRAM_BOT_TOKEN || DEFAULT_TELEGRAM_TOKEN,
+    chatId: process.env.TELEGRAM_CHAT_ID || DEFAULT_TELEGRAM_CHAT_ID,
     enabled: true
   },
   bankInfo: {
@@ -114,9 +142,9 @@ let settings = loadJSON(SETTINGS_FILE, {
     },
     {
       email: 'pako032@gmail.com',
-      password: 'tcgbinder01',
+      password: 'Sibrel032',
       name: 'Francisco Cid',
-      mustChangePassword: true
+      mustChangePassword: false
     }
   ]
 });
@@ -125,55 +153,175 @@ let settings = loadJSON(SETTINGS_FILE, {
 if (!settings.adminUsers || !Array.isArray(settings.adminUsers) || settings.adminUsers.length === 0) {
   settings.adminUsers = [
     { email: 'cesarvallejo2204@gmail.com', password: 'tcgbinder01', name: 'César Vallejo', mustChangePassword: true },
-    { email: 'pako032@gmail.com', password: 'tcgbinder01', name: 'Francisco Cid', mustChangePassword: true }
+    { email: 'pako032@gmail.com', password: 'Sibrel032', name: 'Francisco Cid', mustChangePassword: false }
   ];
 }
+if (!settings.telegram) settings.telegram = { botToken: DEFAULT_TELEGRAM_TOKEN, chatId: DEFAULT_TELEGRAM_CHAT_ID, enabled: true };
+if (!settings.telegram.botToken) settings.telegram.botToken = DEFAULT_TELEGRAM_TOKEN;
+if (!settings.telegram.chatId) settings.telegram.chatId = DEFAULT_TELEGRAM_CHAT_ID;
 
 // Variables de entorno (útil para Vercel Environment Variables)
 if (process.env.TELEGRAM_BOT_TOKEN) settings.telegram.botToken = process.env.TELEGRAM_BOT_TOKEN;
 if (process.env.TELEGRAM_CHAT_ID) settings.telegram.chatId = process.env.TELEGRAM_CHAT_ID;
 if (process.env.GOOGLE_SHEET_WEBHOOK_URL) settings.googleSheetWebhookUrl = process.env.GOOGLE_SHEET_WEBHOOK_URL;
 
-// Inicializar Subastas si no existen
-let auctions = loadJSON(AUCTIONS_FILE, [
-  {
-    id: 'auc-rad-001',
-    cardId: 'rad-001-167-foil',
-    cardName: 'Amateur Demolitionist (Holo Foil)',
-    code: 'RAD-001/167',
-    tcg: 'Riftbound',
-    rarity: 'Common',
-    finish: 'Foil',
-    domain: 'Fury',
-    condition: 'Near Mint (NM)',
-    imageUrl: '',
-    startingBid: 25.00,
-    currentBid: 35.00,
-    minIncrement: 5.00,
-    bidCount: 3,
-    status: 'active', // active, ended, cancelled
-    endTime: new Date(Date.now() + 36 * 3600 * 1000).toISOString(), // 36 horas
-    highestBidder: 'InvocadorOaxaca',
-    history: [
-      { user: 'Coleccionista_99', amount: 25.00, time: new Date(Date.now() - 5 * 3600 * 1000).toISOString() },
-      { user: 'RiftMaster', amount: 30.00, time: new Date(Date.now() - 3 * 3600 * 1000).toISOString() },
-      { user: 'InvocadorOaxaca', amount: 35.00, time: new Date(Date.now() - 1 * 3600 * 1000).toISOString() }
-    ]
+let lastFirebaseConfigSync = 0;
+async function syncConfigFromFirebase(force = false) {
+  const now = Date.now();
+  if (!force && (now - lastFirebaseConfigSync) < 15000) return settings;
+  const fbConfig = await firebaseRequest('GET', '/config.json');
+  if (fbConfig && typeof fbConfig === 'object') {
+    if (fbConfig.settings && typeof fbConfig.settings === 'object') {
+      if (fbConfig.settings.telegram) {
+        settings.telegram = {
+          botToken: fbConfig.settings.telegram.botToken || settings.telegram.botToken || DEFAULT_TELEGRAM_TOKEN,
+          chatId: fbConfig.settings.telegram.chatId || settings.telegram.chatId || DEFAULT_TELEGRAM_CHAT_ID,
+          enabled: fbConfig.settings.telegram.enabled !== false
+        };
+      }
+      if (fbConfig.settings.bankInfo) {
+        settings.bankInfo = { ...settings.bankInfo, ...fbConfig.settings.bankInfo };
+      }
+      if (fbConfig.settings.exchangeRate) {
+        settings.exchangeRate = Number(fbConfig.settings.exchangeRate) || settings.exchangeRate;
+      }
+      if (fbConfig.settings.storeName) settings.storeName = fbConfig.settings.storeName;
+    }
+    if (fbConfig.adminUsers && typeof fbConfig.adminUsers === 'object') {
+      const list = Array.isArray(fbConfig.adminUsers)
+        ? fbConfig.adminUsers
+        : Object.values(fbConfig.adminUsers);
+      if (list.length > 0) {
+        settings.adminUsers = list.filter(a => a && a.email);
+      }
+    }
+    lastFirebaseConfigSync = now;
   }
-]);
+  if (!settings.telegram.botToken) settings.telegram.botToken = DEFAULT_TELEGRAM_TOKEN;
+  if (!settings.telegram.chatId) settings.telegram.chatId = DEFAULT_TELEGRAM_CHAT_ID;
+  return settings;
+}
+syncConfigFromFirebase(true);
+
+// Subastas en Vivo (100% gestionadas desde CRMTux y sincronizadas vía Firebase RTDB)
+let auctions = [];
+
+function safeEmailKey(email) {
+  return String(email || '').toLowerCase().trim().replace(/[@.#$\[\]\/]/g, '_');
+}
+
+async function restoreAuctionStockInFirebase(auction) {
+  if (!auction || auction.stockReturned) return;
+  for (const item of (auction.items || [])) {
+    const safeKey = String(item.id || item.code || '').replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
+    if (!safeKey) continue;
+    const card = await firebaseRequest('GET', `/inventory/${safeKey}.json`);
+    if (!card || typeof card !== 'object') continue;
+    const copies = Array.isArray(card.vendorCopies) && card.vendorCopies.length > 0
+      ? card.vendorCopies.map(cp => ({ ...cp }))
+      : [{ vendor: card.vendedor || 'Cesar', quantity: parseInt(card.stock, 10) || 0, dateAdded: new Date().toISOString() }];
+    if (item.deductedByVendor && Object.keys(item.deductedByVendor).length > 0) {
+      Object.entries(item.deductedByVendor).forEach(([vendor, qty]) => {
+        const existing = copies.find(cp => cp.vendor === vendor);
+        if (existing) existing.quantity = (parseInt(existing.quantity, 10) || 0) + Number(qty || 0);
+        else copies.push({ vendor, quantity: Number(qty || 0), dateAdded: new Date().toISOString() });
+      });
+    } else {
+      copies[0].quantity = (parseInt(copies[0].quantity, 10) || 0) + (parseInt(item.quantity, 10) || 1);
+    }
+    const newStock = copies.reduce((s, cp) => s + (parseInt(cp.quantity, 10) || 0), 0);
+    await firebaseRequest('PATCH', `/inventory/${safeKey}.json`, {
+      stock: newStock,
+      vendorCopies: copies,
+      updatedAt: new Date().toISOString()
+    });
+  }
+}
+
+async function loadAndProcessAuctionsFromFirebase() {
+  const fbAuctions = await firebaseRequest('GET', '/auctions.json');
+  const list = fbAuctions && typeof fbAuctions === 'object'
+    ? Object.values(fbAuctions).filter(a => a && a.id)
+    : [];
+  const now = Date.now();
+
+  for (const auc of list) {
+    // 1. Cierre automático al vencer tiempo de subasta activa
+    if (auc.status === 'active' && auc.endTime && new Date(auc.endTime).getTime() <= now) {
+      if ((auc.bidCount || 0) > 0 && auc.highestBidderEmail) {
+        const deadline = new Date(now + 48 * 3600 * 1000).toISOString();
+        auc.status = 'awaiting_payment';
+        auc.closedAt = new Date().toISOString();
+        auc.winnerName = auc.highestBidder;
+        auc.winnerEmail = auc.highestBidderEmail;
+        auc.winningBid = Number(auc.currentBid);
+        auc.paymentDeadline = deadline;
+        await firebaseRequest('PATCH', `/auctions/${auc.id}.json`, {
+          status: auc.status,
+          closedAt: auc.closedAt,
+          winnerName: auc.winnerName,
+          winnerEmail: auc.winnerEmail,
+          winningBid: auc.winningBid,
+          paymentDeadline: deadline
+        });
+        const notifId = `notif-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+        const itemsSummary = (auc.items || []).map(it => `${it.quantity}x ${it.name} [${it.code} - ${it.finish}]`).join(', ');
+        await firebaseRequest('PUT', `/userNotifications/${safeEmailKey(auc.winnerEmail)}/${notifId}.json`, {
+          id: notifId,
+          timestamp: new Date().toISOString(),
+          read: false,
+          type: 'auction_won',
+          auctionId: auc.id,
+          title: `🏆 ¡Ganaste la subasta "${auc.title || auc.cardName}"!`,
+          text: `¡Felicidades ${auc.winnerName}! Ganaste el lote (${itemsSummary}) por $${Number(auc.winningBid).toFixed(2)} MXN. Ya lo agregamos a tu carrito como un solo concepto. Tienes 48 horas para completar tu pago.`
+        });
+        await syncConfigFromFirebase();
+        sendTelegramTextMessage(`🏆 <b>SUBASTA CERRADA — GANADOR ASIGNADO</b>\n━━━━━━━━━━━━━━━━━━━━━━\n🔨 <b>Lote:</b> ${auc.title || auc.cardName}\n👤 <b>Ganador:</b> ${auc.winnerName} (${auc.winnerEmail})\n💰 <b>Puja Ganadora:</b> $${Number(auc.winningBid).toFixed(2)} MXN\n⏳ <b>Plazo de pago:</b> 48 horas.`);
+      } else {
+        await restoreAuctionStockInFirebase(auc);
+        auc.status = 'ended_no_bids';
+        auc.stockReturned = true;
+        await firebaseRequest('PATCH', `/auctions/${auc.id}.json`, {
+          status: 'ended_no_bids',
+          closedAt: new Date().toISOString(),
+          stockReturned: true
+        });
+      }
+    }
+    // 2. Expiración automática tras 48h sin pago
+    else if (auc.status === 'awaiting_payment' && auc.paymentDeadline && new Date(auc.paymentDeadline).getTime() <= now && !auc.stockReturned) {
+      await restoreAuctionStockInFirebase(auc);
+      auc.status = 'expired_unpaid';
+      auc.stockReturned = true;
+      await firebaseRequest('PATCH', `/auctions/${auc.id}.json`, {
+        status: 'expired_unpaid',
+        expiredAt: new Date().toISOString(),
+        stockReturned: true
+      });
+      if (auc.winnerEmail) {
+        const notifId = `notif-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+        await firebaseRequest('PUT', `/userNotifications/${safeEmailKey(auc.winnerEmail)}/${notifId}.json`, {
+          id: notifId,
+          timestamp: new Date().toISOString(),
+          read: false,
+          type: 'auction_expired',
+          auctionId: auc.id,
+          title: `⏳ Plazo de 48h vencido — Perdiste el derecho a la subasta`,
+          text: `El plazo de 48 horas para pagar tu subasta "${auc.title || auc.cardName}" ($${Number(auc.winningBid || auc.currentBid).toFixed(2)} MXN) expiró. El concepto se retiró de tu carrito y las cartas regresaron al inventario.`
+        });
+      }
+      await syncConfigFromFirebase();
+      const itemsList = (auc.items || []).map(it => `• ${it.quantity}x ${it.name} (${it.code} • ${it.finish})`).join('\n');
+      sendTelegramTextMessage(`⚠️ <b>SUBASTA EXPIRADA POR FALTA DE PAGO (48H)</b>\n━━━━━━━━━━━━━━━━━━━━━━\n🔨 <b>Subasta:</b> ${auc.title || auc.cardName}\n👤 <b>Cliente incumplido:</b> ${auc.winnerName || auc.highestBidder} (${auc.winnerEmail || 'Sin correo'})\n💰 <b>Monto no pagado:</b> $${Number(auc.winningBid || auc.currentBid).toFixed(2)} MXN\n\n📦 <b>Cartas devueltas al inventario:</b>\n${itemsList}`);
+    }
+  }
+
+  auctions = list;
+  return list;
+}
 
 // Cargar inventario inicial
 let inventory = loadJSON(INVENTORY_FILE, []);
-
-// Asegurar que las cartas en subasta tengan inAuction: true
-auctions.forEach(auc => {
-  if (auc.status === 'active') {
-    const card = inventory.find(c => c.id === auc.cardId);
-    if (card) {
-      card.inAuction = true;
-    }
-  }
-});
 
 let orders = loadJSON(ORDERS_FILE, []);
 let quotes = loadJSON(QUOTES_FILE, []);
@@ -568,7 +716,15 @@ async function syncDeductionToGoogleSheet(items, isReturn = false) {
 
 function sendTelegramNotification(order) {
   const itemsSummary = (order.items || [])
-    .map(i => `• <b>${i.quantity || 1}x</b> ${i.name} (<i>${i.code || ''}</i>) - ${i.finish || 'Normal'} — $${(Number(i.unitPriceMXN || i.priceMXN || i.price || 0) * (i.quantity || 1)).toFixed(2)} MXN`)
+    .map(i => {
+      if (i.isAuctionLot && Array.isArray(i.auctionItems)) {
+        const subLines = i.auctionItems
+          .map(sub => `   └ <b>${sub.quantity || 1}x</b> ${sub.name} (<i>${sub.code || ''}</i> • <b>${sub.finish || 'Normal'}</b> • ${sub.rarity || ''})`)
+          .join('\n');
+        return `• 🔨 <b>SUBASTA: ${i.name}</b> — <b>$${Number(i.itemTotalMXN || i.unitPriceMXN || 0).toFixed(2)} MXN</b>\n${subLines}`;
+      }
+      return `• <b>${i.quantity || 1}x</b> ${i.name} (<i>${i.code || ''}</i>) - ${i.finish || 'Normal'} — $${(Number(i.unitPriceMXN || i.priceMXN || i.price || 0) * (i.quantity || 1)).toFixed(2)} MXN`;
+    })
     .join('\n');
 
   const isTransfer = order.paymentMethod === 'transfer' || order.status === 'PENDIENTE_PAGO_TRANSFERENCIA' || order.status === 'PENDIENTE_SPEI';
@@ -735,6 +891,7 @@ async function handleRequest(req, res) {
 
   // 1. Catálogo Completo y Estado de la Tienda
   if (reqUrl.pathname === '/api/catalog' && req.method === 'GET') {
+    await loadAndProcessAuctionsFromFirebase();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       store: {
@@ -749,7 +906,7 @@ async function handleRequest(req, res) {
         { id: 'mtg', name: 'Magic: The Gathering', active: false, count: 0, tag: 'Próximamente' },
         { id: 'yugioh', name: 'Yu-Gi-Oh!', active: false, count: 0, tag: 'Próximamente' },
         { id: 'pokemon', name: 'Pokémon TCG', active: false, count: 0, tag: 'Próximamente' },
-        { id: 'heroes', name: 'Choque de Héroes', active: false, count: 0, tag: 'Próximamente' }
+        { id: 'heroes', name: 'Choque de Héroes', active: true, count: 723 }
       ],
       singles: inventory,
       auctions: auctions.filter(a => a.status === 'active'),
@@ -802,8 +959,57 @@ async function handleRequest(req, res) {
     let subtotal = 0;
     const validatedItems = [];
 
+    const paidAuctionIds = [];
     for (const cartItem of items) {
-      const card = inventory.find(c => c.id === cartItem.id);
+      // Concepto único de Subasta Ganada (las cartas ya estaban apartadas desde CRMTux)
+      if (cartItem.isAuctionLot && cartItem.auctionId) {
+        const auc = await firebaseRequest('GET', `/auctions/${cartItem.auctionId}.json`);
+        if (!auc || auc.status !== 'awaiting_payment') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: `La subasta "${cartItem.name}" ya no está disponible para pago o venció su plazo de 48h.` }));
+          return;
+        }
+        if (auc.paymentDeadline && new Date(auc.paymentDeadline).getTime() <= Date.now()) {
+          await loadAndProcessAuctionsFromFirebase();
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: `El plazo de 48h para pagar la subasta "${auc.title || auc.cardName}" ha vencido.` }));
+          return;
+        }
+        const lotPrice = Number(auc.winningBid || auc.currentBid || cartItem.priceMXN || 0);
+        subtotal += lotPrice;
+        paidAuctionIds.push(auc.id);
+        const lotDesc = (auc.items || []).map(s => `${s.quantity || 1}x ${s.name} (${s.code} • ${s.finish || 'Normal'})`).join(', ');
+        validatedItems.push({
+          id: `auction-lot-${auc.id}`,
+          isAuctionLot: true,
+          auctionId: auc.id,
+          code: auc.code || 'SUBASTA',
+          name: `Subasta Ganada: ${auc.title || auc.cardName}`,
+          description: lotDesc,
+          finish: 'Lote Subasta',
+          rarity: 'Subasta',
+          quantity: 1,
+          unitPriceMXN: lotPrice,
+          itemTotalMXN: lotPrice,
+          auctionItems: auc.items || []
+        });
+        continue;
+      }
+
+      let safeKey = String(cartItem.id || cartItem.code || '').replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
+      let fbCard = safeKey ? await firebaseRequest('GET', `/inventory/${safeKey}.json`) : null;
+      if (!fbCard && safeKey.includes('-')) {
+        const altKey = safeKey.replace(/-/g, '_');
+        fbCard = await firebaseRequest('GET', `/inventory/${altKey}.json`);
+        if (fbCard) safeKey = altKey;
+      } else if (!fbCard && safeKey.includes('_')) {
+        const altKey = safeKey.replace(/_/g, '-');
+        fbCard = await firebaseRequest('GET', `/inventory/${altKey}.json`);
+        if (fbCard) safeKey = altKey;
+      }
+      let localCard = inventory.find(c => c.id === cartItem.id);
+      let card = (fbCard && typeof fbCard === 'object' && fbCard.name) ? fbCard : localCard;
+
       if (!card) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: `La carta ${cartItem.name || cartItem.id} no fue encontrada en el inventario.` }));
@@ -817,25 +1023,55 @@ async function handleRequest(req, res) {
       }
 
       const qty = parseInt(cartItem.quantity || 1, 10);
-      if (card.stock < qty) {
+      const liveStock = Array.isArray(card.vendorCopies) && card.vendorCopies.length > 0
+        ? card.vendorCopies.reduce((s, cp) => s + (parseInt(cp.quantity, 10) || 0), 0)
+        : (parseInt(card.stock, 10) || 0);
+
+      if (liveStock < qty) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: `No hay suficiente existencia de ${card.name}. Stock disponible: ${card.stock}` }));
+        res.end(JSON.stringify({ error: `No hay suficiente existencia de ${card.name}. Stock disponible: ${liveStock}` }));
         return;
       }
 
-      // Descontar inventario en tiempo real
-      card.stock -= qty;
-      const isFoil = (card.finish || '').toLowerCase().includes('foil') || (card.finish || '').toLowerCase().includes('holo');
-      const unitPrice = roundPriceCustom(card.priceMXN || 0, isFoil);
+      // Descontar inventario en tiempo real en Firebase RTDB (intercalado por vendedor) y en memoria local
+      const copies = Array.isArray(card.vendorCopies) && card.vendorCopies.length > 0
+        ? card.vendorCopies.map(cp => ({ ...cp }))
+        : [{ vendor: card.vendedor || 'Cesar', quantity: liveStock, dateAdded: new Date().toISOString() }];
+      let needed = qty;
+      let vIdx = 0;
+      let guard = 0;
+      while (needed > 0 && guard < 1000) {
+        guard++;
+        const cp = copies[vIdx % copies.length];
+        if ((parseInt(cp.quantity, 10) || 0) > 0) {
+          cp.quantity -= 1;
+          needed -= 1;
+        }
+        vIdx++;
+        if (copies.every(x => (parseInt(x.quantity, 10) || 0) <= 0)) break;
+      }
+      const newStock = copies.reduce((s, cp) => s + (parseInt(cp.quantity, 10) || 0), 0);
+
+      if (safeKey) {
+        await firebaseRequest('PATCH', `/inventory/${safeKey}.json`, {
+          stock: newStock,
+          vendorCopies: copies,
+          updatedAt: new Date().toISOString()
+        });
+      }
+      if (localCard) localCard.stock = newStock;
+
+      const unitPrice = Number(card.priceMXN || cartItem.priceMXN || 5);
       const itemTotal = unitPrice * qty;
       subtotal += itemTotal;
 
       validatedItems.push({
-        id: card.id,
-        code: card.code,
+        id: card.id || cartItem.id,
+        tcg: card.tcg || cartItem.tcg || 'Riftbound',
+        code: card.code || cartItem.code || '',
         name: card.name,
-        finish: card.finish,
-        rarity: card.rarity,
+        finish: card.finish || 'Normal',
+        rarity: card.rarity || 'Common',
         quantity: qty,
         unitPriceMXN: unitPrice,
         itemTotalMXN: itemTotal
@@ -900,6 +1136,15 @@ async function handleRequest(req, res) {
 
     // Sincronizar pedido con Firebase Realtime Database para el PDV (CRMTux)
     syncOrderToFirebase(newOrder);
+
+    // Marcar subastas ganadas como pagadas/ordenadas para que no expiren a las 48h
+    for (const aucId of paidAuctionIds) {
+      await firebaseRequest('PATCH', `/auctions/${aucId}.json`, {
+        status: 'paid_ordered',
+        orderFolio: folio,
+        paidOrderedAt: new Date().toISOString()
+      });
+    }
 
     res.writeHead(201, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
@@ -1104,12 +1349,19 @@ async function handleRequest(req, res) {
 
   // 7. Webhook de Telegram para recepción de comandos
   if (reqUrl.pathname === '/api/telegram/webhook' && req.method === 'POST') {
+    await syncConfigFromFirebase();
     const upd = await parseBody(req);
     if (upd.message && upd.message.text) {
       const text = upd.message.text.trim();
-      const match = text.match(/\/pedido\s+#?([A-Za-z0-9-]+)\s+(validado|rechazado|aprobado|entregado)/i);
-      if (match) {
-        updateOrderStatus(match[1], match[2]);
+      const matchCancelar = text.match(/\/(?:cancelar|rechazar)(?:@\w+)?\s+#?([A-Za-z0-9-]+)/i);
+      const matchAprobar = text.match(/\/(?:aprobar|autorizar)(?:@\w+)?\s+#?([A-Za-z0-9-]+)/i);
+      const matchPedido = text.match(/\/pedido(?:@\w+)?\s+#?([A-Za-z0-9-]+)\s+(validado|rechazado|aprobado|entregado|cancelado|autorizado)/i);
+      if (matchCancelar) {
+        updateOrderStatus(matchCancelar[1], 'rechazado');
+      } else if (matchAprobar) {
+        updateOrderStatus(matchAprobar[1], 'autorizado');
+      } else if (matchPedido) {
+        updateOrderStatus(matchPedido[1], matchPedido[2]);
       }
     }
     if (upd.callback_query && upd.callback_query.data) {
@@ -1142,6 +1394,7 @@ async function handleRequest(req, res) {
 
   // 7.1 Auto-configuración de Webhook de Telegram en 1-clic (ideal para Vercel)
   if (reqUrl.pathname === '/api/telegram/set-webhook') {
+    await syncConfigFromFirebase();
     const token = settings.telegram.botToken;
     const host = req.headers['x-forwarded-host'] || req.headers.host;
     const protocol = req.headers['x-forwarded-proto'] || 'https';
@@ -1328,12 +1581,19 @@ async function handleRequest(req, res) {
     return;
   }
 
-  // 6. Realizar Puja en Subasta
+  // 6. Realizar Puja en Subasta (Requiere Cuenta Google + Sincronizado en Firebase)
   if (reqUrl.pathname === '/api/auctions/bid' && req.method === 'POST') {
     const payload = await parseBody(req);
-    const { auctionId, amount, bidderName } = payload;
+    const { auctionId, amount, bidderName, bidderEmail } = payload;
 
-    const auction = auctions.find(a => a.id === auctionId);
+    const cleanEmail = String(bidderEmail || '').toLowerCase().trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Debes iniciar sesión con tu cuenta de Google para poder pujar en subastas.' }));
+      return;
+    }
+
+    const auction = await firebaseRequest('GET', `/auctions/${auctionId}.json`);
     if (!auction || auction.status !== 'active') {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Subasta no disponible o ya finalizada.' }));
@@ -1342,15 +1602,15 @@ async function handleRequest(req, res) {
 
     const now = new Date();
     if (new Date(auction.endTime) <= now) {
-      auction.status = 'ended';
-      saveJSON(AUCTIONS_FILE, auctions);
+      await loadAndProcessAuctionsFromFirebase();
       res.writeHead(400, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Esta subasta acaba de expirar.' }));
+      res.end(JSON.stringify({ error: 'Esta subasta acaba de finalizar.' }));
       return;
     }
 
     const bidVal = parseFloat(amount);
-    const minRequired = auction.bidCount === 0 ? auction.startingBid : (auction.currentBid + auction.minIncrement);
+    const bidCount = Number(auction.bidCount || 0);
+    const minRequired = bidCount === 0 ? Number(auction.startingBid) : (Number(auction.currentBid) + Number(auction.minIncrement || 5));
 
     if (isNaN(bidVal) || bidVal < minRequired) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -1358,20 +1618,27 @@ async function handleRequest(req, res) {
       return;
     }
 
-    const bidder = (bidderName || 'Coleccionista').trim();
-    auction.currentBid = bidVal;
-    auction.bidCount += 1;
-    auction.highestBidder = bidder;
-    auction.history.unshift({
+    const bidder = (bidderName || cleanEmail.split('@')[0]).trim();
+    const history = Array.isArray(auction.history) ? auction.history : [];
+    history.unshift({
       user: bidder,
+      email: cleanEmail,
       amount: bidVal,
       time: new Date().toISOString()
     });
 
-    saveJSON(AUCTIONS_FILE, auctions);
+    const updates = {
+      currentBid: bidVal,
+      bidCount: bidCount + 1,
+      highestBidder: bidder,
+      highestBidderEmail: cleanEmail,
+      history
+    };
+    await firebaseRequest('PATCH', `/auctions/${auctionId}.json`, updates);
+    const updatedAuction = { ...auction, ...updates };
 
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ success: true, auction }));
+    res.end(JSON.stringify({ success: true, auction: updatedAuction }));
     return;
   }
 
@@ -1408,10 +1675,12 @@ async function handleRequest(req, res) {
 
   // 7.1 Obtención y Actualización de Datos Bancarios (SPEI / Depósitos) e Integraciones
   if (reqUrl.pathname === '/api/admin/bank-info' && req.method === 'GET') {
+    await syncConfigFromFirebase();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ 
       success: true, 
       bankInfo: settings.bankInfo,
+      telegram: settings.telegram,
       googleSheetWebhookUrl: settings.googleSheetWebhookUrl || ''
     }));
     return;
@@ -1427,29 +1696,40 @@ async function handleRequest(req, res) {
     if (googleSheetWebhookUrl !== undefined) settings.googleSheetWebhookUrl = googleSheetWebhookUrl.trim();
 
     saveJSON(SETTINGS_FILE, settings);
+    await firebaseRequest('PATCH', '/config/settings/bankInfo.json', settings.bankInfo);
 
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       success: true,
-      message: 'Datos e integraciones actualizados exitosamente.',
+      message: 'Datos e integraciones actualizados en Firebase exitosamente.',
       bankInfo: settings.bankInfo,
       googleSheetWebhookUrl: settings.googleSheetWebhookUrl
     }));
     return;
   }
 
-  // 8. Configuración y Prueba de Bot de Telegram
+  // 8. Configuración y Prueba de Bot de Telegram (Sincronizado con Firebase)
+  if (reqUrl.pathname === '/api/telegram/config' && req.method === 'GET') {
+    await syncConfigFromFirebase(true);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: true, telegram: settings.telegram }));
+    return;
+  }
+
   if (reqUrl.pathname === '/api/telegram/config' && req.method === 'POST') {
     const payload = await parseBody(req);
     if (payload.botToken !== undefined) settings.telegram.botToken = payload.botToken.trim();
     if (payload.chatId !== undefined) settings.telegram.chatId = payload.chatId.trim();
+    settings.telegram.enabled = true;
     saveJSON(SETTINGS_FILE, settings);
+    await firebaseRequest('PATCH', '/config/settings/telegram.json', settings.telegram);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true, telegram: settings.telegram }));
     return;
   }
 
   if (reqUrl.pathname === '/api/telegram/test' && req.method === 'POST') {
+    await syncConfigFromFirebase();
     const mockOrder = {
       folio: `TEST-${Math.floor(1000 + Math.random() * 9000)}`,
       customerName: 'Prueba de Conexión Admin',
@@ -1500,13 +1780,14 @@ async function handleRequest(req, res) {
     return;
   }
 
-  // 10. Login de Administrador y Cliente
+  // 10. Login de Administrador y Cliente (Sincronizado con Firebase)
   if (reqUrl.pathname === '/api/auth/login' && req.method === 'POST') {
     const payload = await parseBody(req);
     const { role, email, password } = payload;
     const cleanEmail = (email || '').toLowerCase().trim();
 
     if (role === 'admin') {
+      await syncConfigFromFirebase(true);
       const allowedAdmins = settings.adminUsers || [];
       const adminMatch = allowedAdmins.find(a => a.email.toLowerCase().trim() === cleanEmail);
 
@@ -1542,8 +1823,8 @@ async function handleRequest(req, res) {
       return;
     }
 
-    // Role Cliente (Cualquier usuario, incluidos cesarvallejo2204@gmail.com y pako032@gmail.com)
-    const clientEmail = (cleanEmail || 'cliente.prueba@gmail.com');
+    // Role Cliente
+    const clientEmail = (cleanEmail || 'ejemplo@gmail.com');
     const clientName = payload.name || clientEmail.split('@')[0].replace(/[._]/g, ' ').toUpperCase();
 
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1560,7 +1841,7 @@ async function handleRequest(req, res) {
     return;
   }
 
-  // 10.1 Cambio de Contraseña de Administrador (Primer inicio o actualización)
+  // 10.1 Cambio de Contraseña de Administrador (Guardado en Firebase RTDB)
   if (reqUrl.pathname === '/api/admin/change-password' && req.method === 'POST') {
     const payload = await parseBody(req);
     const { email, currentPassword, newPassword } = payload;
@@ -1572,6 +1853,7 @@ async function handleRequest(req, res) {
       return;
     }
 
+    await syncConfigFromFirebase(true);
     const adminMatch = (settings.adminUsers || []).find(a => a.email.toLowerCase().trim() === cleanEmail);
     if (!adminMatch) {
       res.writeHead(403, { 'Content-Type': 'application/json' });
@@ -1589,10 +1871,19 @@ async function handleRequest(req, res) {
     adminMatch.mustChangePassword = false;
     saveJSON(SETTINGS_FILE, settings);
 
+    const safeAdminKey = cleanEmail.replace(/[@.]/g, '_');
+    await firebaseRequest('PATCH', `/config/adminUsers/${safeAdminKey}.json`, {
+      email: adminMatch.email,
+      password: adminMatch.password,
+      name: adminMatch.name,
+      mustChangePassword: false,
+      updatedAt: new Date().toISOString()
+    });
+
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ 
       success: true, 
-      message: 'Contraseña actualizada correctamente.',
+      message: 'Contraseña actualizada y guardada en Firebase correctamente.',
       user: {
         name: adminMatch.name,
         email: adminMatch.email,
@@ -1777,15 +2068,26 @@ function pollTelegramUpdates() {
                   saveJSON(SETTINGS_FILE, settings);
                   console.log(`[Telegram] Nuevo chat ID vinculado: ${fromChatId}`);
                 }
-                const statusMsg = `🤖 <b>¡TCGBinder Bot Activo y Conectado!</b>\n━━━━━━━━━━━━━━━━━━━━━━\n📍 <b>Bodega:</b> Tuxtepec, Oaxaca (C.P. 68314)\n📡 <b>Canal Vinculado:</b> <code>${fromChatId}</code> (${chatTitle})\n📦 <b>Cartas en Catálogo:</b> ${inventory.length}\n\n<b>Comandos disponibles:</b>\n• <code>/pedido &lt;folio&gt; Validado</code> — Aprueba el pedido y manda a empaque.\n• <code>/pedido &lt;folio&gt; Rechazado</code> — Cancela y regresa cartas al stock.\n• <code>/status</code> — Comprueba estado de conexión.\n\n✅ <i>Este canal está configurado para recibir alertas en tiempo real con botones de 1-clic.</i>`;
+                const statusMsg = `🤖 <b>¡TCGBinder Bot Activo y Conectado!</b>\n━━━━━━━━━━━━━━━━━━━━━━\n📍 <b>Bodega:</b> Tuxtepec, Oaxaca (C.P. 68314)\n📡 <b>Canal Vinculado:</b> <code>${fromChatId}</code> (${chatTitle})\n📦 <b>Cartas en Catálogo:</b> ${inventory.length}\n\n<b>Comandos disponibles:</b>\n• <code>/cancelar &lt;folio&gt;</code> — Cancela pedido y regresa cartas al stock de inmediato.\n• <code>/pedido &lt;folio&gt; Validado</code> — Aprueba el pedido y manda a empaque.\n• <code>/pedido &lt;folio&gt; Cancelado</code> — Cancela pedido y regresa inventario.\n• <code>/status</code> — Comprueba estado de conexión.\n\n✅ <i>Este canal está configurado para recibir alertas en tiempo real con botones de 1-clic.</i>`;
                 sendTelegramTextMessage(statusMsg, null, fromChatId);
               }
 
-              // 1. Mensaje de texto con comando /pedido #folio Validado/Rechazado
-              const match = text.match(/\/pedido(?:@\w+)?\s+#?([A-Za-z0-9-]+)\s+(validado|rechazado|aprobado|entregado)/i);
-              if (match) {
-                const folio = match[1];
-                const action = match[2];
+              // 1. Mensajes de texto con comandos
+              const matchCancelar = text.match(/\/(?:cancelar|rechazar)(?:@\w+)?\s+#?([A-Za-z0-9-]+)/i);
+              const matchAprobar = text.match(/\/(?:aprobar|autorizar)(?:@\w+)?\s+#?([A-Za-z0-9-]+)/i);
+              const matchPedido = text.match(/\/pedido(?:@\w+)?\s+#?([A-Za-z0-9-]+)\s+(validado|rechazado|aprobado|entregado|cancelado|autorizado)/i);
+
+              if (matchCancelar) {
+                const folio = matchCancelar[1];
+                console.log(`[Telegram] Ejecutando comando /cancelar ${folio}`);
+                updateOrderStatus(folio, 'rechazado');
+              } else if (matchAprobar) {
+                const folio = matchAprobar[1];
+                console.log(`[Telegram] Ejecutando comando /aprobar ${folio}`);
+                updateOrderStatus(folio, 'autorizado');
+              } else if (matchPedido) {
+                const folio = matchPedido[1];
+                const action = matchPedido[2];
                 console.log(`[Telegram] Ejecutando comando /pedido ${folio} ${action}`);
                 updateOrderStatus(folio, action);
               }

@@ -24,9 +24,9 @@
     },
     {
       "email": "pako032@gmail.com",
-      "password": "tcgbinder01",
+      "password": "Sibrel032",
       "name": "Francisco Cid",
-      "mustChangePassword": true
+      "mustChangePassword": false
     }
   ],
   "googleSheetWebhookUrl": ""
