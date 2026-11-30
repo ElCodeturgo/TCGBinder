@@ -184,14 +184,26 @@
   <section class="category-tabs-section">
     <div class="container">
       <div class="tcg-catalog-bar">
-        <div class="tcg-active-pill" onclick="app.selectTCG('riftbound')">
-          <span class="tcg-pill-glow"></span>
-          <span class="tcg-pill-icon">⚔️</span>
-          <div class="tcg-pill-text">
-            <strong>Riftbound TCG</strong>
-            <small>Catálogo Activo • 1,600+ Cartas en Bodega Tuxtepec</small>
+        <div style="display:flex; gap:0.75rem; flex-wrap:wrap; flex:1;">
+          <div class="tcg-active-pill" id="tcgPillRiftbound" onclick="app.selectTCG('riftbound')" style="cursor:pointer; flex:1; min-width:250px;">
+            <span class="tcg-pill-glow"></span>
+            <span class="tcg-pill-icon">⚔️</span>
+            <div class="tcg-pill-text">
+              <strong>Riftbound TCG</strong>
+              <small>Catálogo Activo • Bodega Tuxtepec</small>
+            </div>
+            <span class="tcg-status-badge active-status" id="tcgBadgeRiftbound">Explorando Ahora</span>
           </div>
-          <span class="tcg-status-badge active-status">Explorando Ahora</span>
+
+          <div class="tcg-active-pill" id="tcgPillHeroes" onclick="app.selectTCG('heroes')" style="cursor:pointer; flex:1; min-width:250px; opacity:0.82; border-color:rgba(148,163,184,0.3);">
+            <span class="tcg-pill-glow" style="background:radial-gradient(circle, rgba(251,191,36,0.22), transparent 70%);"></span>
+            <span class="tcg-pill-icon">🛡️</span>
+            <div class="tcg-pill-text">
+              <strong>Choque de Héroes</strong>
+              <small>Catálogo Activo • 723 Cartas (Común y Foil)</small>
+            </div>
+            <span class="tcg-status-badge" id="tcgBadgeHeroes" style="background:rgba(148,163,184,0.2); color:#e2e8f0;">Ver Catálogo</span>
+          </div>
         </div>
 
         <div class="tcg-upcoming-shelf">
@@ -205,9 +217,6 @@
             </button>
             <button type="button" class="upcoming-chip" onclick="app.showUpcomingNotice('Pokémon TCG')">
               <span class="chip-icon">🔴</span> <strong>Pokémon TCG</strong> <span class="chip-tag">Pronto</span>
-            </button>
-            <button type="button" class="upcoming-chip" onclick="app.showUpcomingNotice('Choque de Héroes')">
-              <span class="chip-icon">🛡️</span> <strong>Choque de Héroes</strong> <span class="chip-tag">Pronto</span>
             </button>
           </div>
         </div>

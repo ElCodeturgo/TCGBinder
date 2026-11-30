@@ -196,23 +196,28 @@ const app = {
           };
         });
 
-        // Añadir cartas nuevas creadas desde el PDV CRMTux que no estaban en el catálogo base
+        // Añadir cartas nuevas creadas desde el PDV CRMTux (y otros TCGs como Choque de Héroes) que no estaban en el catálogo base
         fbCards.forEach(remote => {
           if (remote && remote.id && !existingIds.has(remote.id)) {
+            const isChoque = (remote.tcg || '').toLowerCase().includes('choque');
             const isFoil = (remote.finish || '').toLowerCase().includes('foil') || (remote.finish || '').toLowerCase().includes('holo');
+            const finalPrice = isChoque
+              ? Math.max(5, Number(remote.priceMXN || (isFoil ? 20 : 5)))
+              : roundPriceCustom(Number(remote.priceMXN || 10), isFoil);
             this.state.cards.unshift({
-              tcg: 'Riftbound',
-              set: (remote.code || 'OGN').split('-')[0],
-              domain: 'Neutral',
-              cardType: 'Unit',
-              condition: 'Near Mint (NM)',
+              tcg: remote.tcg || 'Riftbound',
+              set: remote.set || (remote.code || 'OGN').split('-')[0],
+              domain: remote.domain || 'Neutral',
+              cardType: remote.cardType || 'Unit',
+              condition: remote.condition || 'Near Mint (NM)',
               ...remote,
               stock: parseInt(remote.stock, 10) || 0,
-              priceMXN: roundPriceCustom(Number(remote.priceMXN || 10), isFoil)
+              priceMXN: finalPrice
             });
           }
         });
 
+        this.updateExpansionChipsForActiveTcg();
         this.updateStockToggleUI();
         this.initSpotlightBanner();
         this.applyFilters();
@@ -407,10 +412,17 @@ const app = {
     this.applyFilters();
   },
 
+  isCardInActiveTcg(card) {
+    const active = this.state.selectedTCG || 'riftbound';
+    const isChoque = (card?.tcg || '').toLowerCase().includes('choque');
+    if (active === 'heroes') return isChoque;
+    return !isChoque;
+  },
+
   updateStockToggleUI() {
     const text = document.getElementById('stockToggleText');
     const badge = document.getElementById('stockCounterBadge');
-    const inStockCount = (this.state.cards || []).filter(c => (c.stock || 0) > 0 && !c.inAuction).length;
+    const inStockCount = (this.state.cards || []).filter(c => this.isCardInActiveTcg(c) && (c.stock || 0) > 0 && !c.inAuction).length;
     if (text) text.textContent = 'En Bodega Tuxtepec';
     if (badge) badge.textContent = `${inStockCount} en existencia`;
   },
@@ -440,6 +452,9 @@ const app = {
     const finishFilter = document.getElementById('filterFinish')?.value || 'ALL';
 
     this.state.filteredCards = this.state.cards.filter(c => {
+      // Filtrar estrictamente por el TCG seleccionado (Riftbound vs Choque de Héroes, sin mezclar)
+      if (!this.isCardInActiveTcg(c)) return false;
+
       // Excluir cartas que estén actualmente en subasta
       if (c.inAuction) return false;
 
@@ -665,14 +680,76 @@ const app = {
   },
 
   selectTCG(tcgId) {
-    if (tcgId !== 'riftbound') {
+    if (tcgId !== 'riftbound' && tcgId !== 'heroes') {
       this.showToast(`El catálogo de cartas para este TCG se habilitará próximamente.`, 'info');
       return;
     }
     this.state.selectedTCG = tcgId;
-    document.querySelectorAll('.tcg-tab').forEach(t => {
-      t.classList.toggle('active', t.dataset.tcg === tcgId);
-    });
+    this.state.filterSet = 'ALL';
+    this.state.filterDomain = 'ALL';
+    this.state.currentPage = 1;
+
+    // Actualizar estilos de los botones de TCG activos
+    const pillRift = document.getElementById('tcgPillRiftbound');
+    const pillHeroes = document.getElementById('tcgPillHeroes');
+    const badgeRift = document.getElementById('tcgBadgeRiftbound');
+    const badgeHeroes = document.getElementById('tcgBadgeHeroes');
+
+    if (pillRift && pillHeroes) {
+      const isRift = tcgId === 'riftbound';
+      pillRift.style.opacity = isRift ? '1' : '0.78';
+      pillRift.style.borderColor = isRift ? '' : 'rgba(148,163,184,0.3)';
+      pillHeroes.style.opacity = isRift ? '0.78' : '1';
+      pillHeroes.style.borderColor = isRift ? 'rgba(148,163,184,0.3)' : 'rgba(251,191,36,0.75)';
+      if (badgeRift) {
+        badgeRift.textContent = isRift ? 'Explorando Ahora' : 'Ver Catálogo';
+        badgeRift.className = isRift ? 'tcg-status-badge active-status' : 'tcg-status-badge';
+      }
+      if (badgeHeroes) {
+        badgeHeroes.textContent = isRift ? 'Ver Catálogo' : 'Explorando Ahora';
+        badgeHeroes.className = isRift ? 'tcg-status-badge' : 'tcg-status-badge active-status';
+      }
+    }
+
+    // Mostrar u ocultar barra de dominios/colores exclusivos de Riftbound
+    const colorRow = document.getElementById('colorChipsBar')?.closest('.filter-row-group') || document.getElementById('colorChipsBar');
+    if (colorRow) colorRow.style.display = tcgId === 'heroes' ? 'none' : '';
+
+    this.updateExpansionChipsForActiveTcg();
+    this.updateStockToggleUI();
+    this.initSpotlightBanner();
+    this.applyFilters();
+    this.switchView('catalog');
+  },
+
+  updateExpansionChipsForActiveTcg() {
+    const bar = document.getElementById('expansionChipsBar');
+    if (!bar) return;
+    const active = this.state.selectedTCG || 'riftbound';
+
+    if (active === 'heroes') {
+      const expMap = new Map();
+      (this.state.cards || []).filter(c => this.isCardInActiveTcg(c)).forEach(c => {
+        if (c.set && c.expansion) expMap.set(c.set, c.expansion);
+      });
+      const chips = Array.from(expMap.entries())
+        .sort((a, b) => a[1].localeCompare(b[1]))
+        .map(([setCode, expName]) => `<button type="button" class="chip-filter ${this.state.filterSet === setCode ? 'active' : ''}" data-set="${setCode}" onclick="app.setExpansionFilter('${setCode}')">${expName}</button>`)
+        .join('');
+      bar.innerHTML = `<button type="button" class="chip-filter ${this.state.filterSet === 'ALL' ? 'active' : ''}" data-set="ALL" onclick="app.setExpansionFilter('ALL')">Todas las Expansiones</button>${chips}`;
+    } else {
+      const riftSets = [
+        ['ALL', 'Todas'],
+        ['OGN', 'Origins (OGN)'],
+        ['SFD', 'Spiritforged (SFD)'],
+        ['UNL', 'Unleashed (UNL)'],
+        ['VEN', 'Vendetta (VEN)'],
+        ['RAD', 'Radiance (RAD)']
+      ];
+      bar.innerHTML = riftSets.map(([code, label]) =>
+        `<button type="button" class="chip-filter ${this.state.filterSet === code ? 'active' : ''}" data-set="${code}" onclick="app.setExpansionFilter('${code}')">${label}</button>`
+      ).join('');
+    }
   },
 
   // --- Subastas (Auctions) ---
@@ -2336,11 +2413,11 @@ const app = {
   },
 
   // ========================================================
-  // BANNER ROTATIVO: TOP 5 CARTAS MÁS VALIOSAS EN EXISTENCIA
+  // BANNER ROTATIVO: TOP 5 CARTAS MÁS VALIOSAS EN EXISTENCIA (SEPARADO POR TCG)
   // ========================================================
   initSpotlightBanner() {
-    // 1. Obtener todas las cartas que tienen existencia (>0) y no están en subasta
-    const inStock = (this.state.cards || []).filter(c => (c.stock || 0) > 0 && !c.inAuction);
+    // 1. Filtrar ÚNICAMENTE cartas del TCG seleccionado actualmente (nunca mezclar TCGs)
+    const inStock = (this.state.cards || []).filter(c => this.isCardInActiveTcg(c) && (c.stock || 0) > 0 && !c.inAuction);
     // Ordenar de mayor a menor precio en MXN (desempate por stock)
     inStock.sort((a, b) => (Number(b.priceMXN || 0) - Number(a.priceMXN || 0)) || ((b.stock || 0) - (a.stock || 0)));
 
@@ -2349,8 +2426,16 @@ const app = {
     this.state.spotlightProgressPct = 0;
 
     const bannerSection = document.getElementById('spotlightBannerSection');
+    const titleEl = bannerSection?.querySelector('.spotlight-kicker, .spotlight-badge, h2, .spotlight-title');
+    if (titleEl && titleEl.textContent) {
+      const tcgLabel = (this.state.selectedTCG === 'heroes') ? 'Choque de Héroes' : 'Riftbound TCG';
+      if (!titleEl.dataset.baseText) titleEl.dataset.baseText = titleEl.textContent.trim();
+      titleEl.textContent = `💎 Joyas Destacadas — ${tcgLabel}`;
+    }
+
     if (!this.state.spotlightTopCards || this.state.spotlightTopCards.length === 0) {
       if (bannerSection) bannerSection.style.display = 'none';
+      if (this.state.spotlightTimer) clearInterval(this.state.spotlightTimer);
       return;
     }
     if (bannerSection) bannerSection.style.display = 'block';
