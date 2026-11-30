@@ -87,6 +87,31 @@ function saveJSON(filePath, data) {
   }
 }
 
+function roundPriceCustom(val, isFoil = false) {
+  val = Math.max(5.00, Number(val || 0));
+  const intPart = Math.floor(val);
+  const cents = Math.round((val - intPart) * 100) / 100;
+  let rounded = intPart;
+  if (cents === 0) {
+    rounded = intPart;
+  } else if (cents <= 0.50) {
+    rounded = intPart + 0.50;
+  } else {
+    rounded = intPart + 1.00;
+  }
+  if (isFoil) {
+    rounded += 5.00;
+  }
+  return Math.max(5.00, rounded);
+}
+
+function getEffectiveCardPrice(card) {
+  if (!card) return 5.00;
+  const isChoque = (card.tcg || '').toLowerCase().includes('choque');
+  const isFoil = (card.finish || '').toLowerCase().includes('foil') || (card.finish || '').toLowerCase().includes('holo');
+  return isChoque ? Math.max(5.00, Number(card.priceMXN || 5)) : roundPriceCustom(card.priceMXN, isFoil);
+}
+
 const FIREBASE_DB_HOST = 'tcgbinderdb-default-rtdb.firebaseio.com';
 const DEFAULT_TELEGRAM_TOKEN = '9159740611:AAHd7Ue710lF7qWuSUVGQ_cU6iBCLlXS5jc';
 const DEFAULT_TELEGRAM_CHAT_ID = '-5397611658';
@@ -657,9 +682,9 @@ function updateOrderStatus(folio, action, reason = '') {
   }
 
   if (act === 'rechazado' || act === 'cancelado') {
-    order.status = 'PAGO_RECHAZADO';
+    order.status = 'CANCELADO';
     order.rejectedAt = new Date().toISOString();
-    order.rejectionReason = reason || 'No se localizó la transferencia en Banxico CEP';
+    order.rejectionReason = reason || (act === 'cancelado' ? 'Cancelado por administración' : 'No se localizó la transferencia en Banxico CEP');
 
     // Regresar inventario a bodega
     for (const item of (order.items || [])) {
@@ -671,19 +696,36 @@ function updateOrderStatus(folio, action, reason = '') {
     saveJSON(INVENTORY_FILE, inventory);
     syncDeductionToGoogleSheet(order.items, true);
 
-    order.messages.unshift({
+    const cancelMsg = {
       id: `msg-${Date.now()}`,
       timestamp: new Date().toISOString(),
-      title: '⚠️ Comprobante de Pago Rechazado',
-      text: `El pago para el pedido #${order.folio} no pudo ser validado (${order.rejectionReason}). Las cartas fueron reincorporadas al inventario de bodega. Por favor contáctanos por WhatsApp al +52 1 229 210 5146 si crees que se trata de un error.`,
-      type: 'error'
-    });
+      title: `❌ Pedido #${order.folio} Cancelado`,
+      text: `Tu pedido #${order.folio} por $${Number(order.total || 0).toFixed(2)} MXN fue cancelado (${order.rejectionReason}) y las cartas apartadas regresaron al inventario de bodega. Si tienes dudas, contáctanos por WhatsApp al +52 1 229 210 5146.`,
+      type: 'error',
+      folio: order.folio
+    };
+    order.messages.unshift(cancelMsg);
     saveJSON(ORDERS_FILE, orders);
     restoreOrderStockInFirebase(order.items);
-    syncOrderUpdateToFirebase(order.folio, 'CANCELADO', { stockReturned: true });
+    syncOrderUpdateToFirebase(order.folio, 'CANCELADO', { 
+      stockReturned: true,
+      messages: order.messages 
+    });
 
-    sendTelegramTextMessage(`❌ <b>PEDIDO #${order.folio} RECHAZADO</b>\n━━━━━━━━━━━━━━━━━━━━━━\n👤 <b>Cliente:</b> ${order.customerName}\n⚠️ <b>Motivo:</b> ${order.rejectionReason}\n📦 <b>Inventario:</b> Cartas devueltas al stock de bodega automáticamente.`);
-    return { success: true, order, message: `Pedido #${order.folio} rechazado e inventario restablecido.` };
+    // Enviar notificación instantánea a userNotifications para el cliente en la web
+    const cEmail = order.customerEmail || order.email;
+    if (cEmail) {
+      const emailKey = cEmail.replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
+      try {
+        firebaseRequest('PUT', `/userNotifications/${emailKey}/${cancelMsg.id}.json`, {
+          ...cancelMsg,
+          read: false
+        });
+      } catch (_) {}
+    }
+
+    sendTelegramTextMessage(`❌ <b>PEDIDO #${order.folio} CANCELADO</b>\n━━━━━━━━━━━━━━━━━━━━━━\n👤 <b>Cliente:</b> ${order.customerName}\n⚠️ <b>Motivo:</b> ${order.rejectionReason}\n📦 <b>Inventario:</b> Cartas devueltas al stock de bodega automáticamente.\n📱 <i>Se notificó al cliente en la web en "Mis Pedidos".</i>`);
+    return { success: true, order, message: `Pedido #${order.folio} cancelado e inventario restablecido.` };
   }
 
   if (act === 'entregado' || act === 'enviado') {
@@ -908,7 +950,10 @@ async function handleRequest(req, res) {
         { id: 'pokemon', name: 'Pokémon TCG', active: false, count: 0, tag: 'Próximamente' },
         { id: 'heroes', name: 'Choque de Héroes', active: true, count: 723 }
       ],
-      singles: inventory,
+      singles: inventory.map(c => ({
+        ...c,
+        priceMXN: getEffectiveCardPrice(c)
+      })),
       auctions: auctions.filter(a => a.status === 'active'),
       stats: {
         totalCards: inventory.length,
@@ -996,10 +1041,19 @@ async function handleRequest(req, res) {
         continue;
       }
 
-      const safeKey = String(cartItem.id || cartItem.code || '').replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
+      let safeKey = String(cartItem.id || cartItem.code || '').replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
       let fbCard = safeKey ? await firebaseRequest('GET', `/inventory/${safeKey}.json`) : null;
+      if (!fbCard && safeKey.includes('-')) {
+        const altKey = safeKey.replace(/-/g, '_');
+        fbCard = await firebaseRequest('GET', `/inventory/${altKey}.json`);
+        if (fbCard) safeKey = altKey;
+      } else if (!fbCard && safeKey.includes('_')) {
+        const altKey = safeKey.replace(/_/g, '-');
+        fbCard = await firebaseRequest('GET', `/inventory/${altKey}.json`);
+        if (fbCard) safeKey = altKey;
+      }
       let localCard = inventory.find(c => c.id === cartItem.id);
-      let card = (fbCard && typeof fbCard === 'object') ? fbCard : localCard;
+      let card = (fbCard && typeof fbCard === 'object' && fbCard.name) ? fbCard : localCard;
 
       if (!card) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -1052,7 +1106,7 @@ async function handleRequest(req, res) {
       }
       if (localCard) localCard.stock = newStock;
 
-      const unitPrice = Number(card.priceMXN || cartItem.priceMXN || 5);
+      const unitPrice = getEffectiveCardPrice(card);
       const itemTotal = unitPrice * qty;
       subtotal += itemTotal;
 
@@ -1255,6 +1309,21 @@ async function handleRequest(req, res) {
     const cleanPhone = (phone || '').replace(/\D/g, '');
     const cleanEmail = (email || '').toLowerCase().trim();
     const folioList = Array.isArray(folios) ? folios.map(f => f.toUpperCase().replace(/^#/, '').trim()) : [];
+
+    // Sincronizar en vivo con Firebase RTDB para reflejar estatus reciente (ej. cancelado desde CRM)
+    for (const fol of folioList) {
+      try {
+        const fbOrd = await firebaseRequest('GET', `/orders/${fol}.json`);
+        if (fbOrd && fbOrd.folio) {
+          const idx = orders.findIndex(o => (o.folio || '').toUpperCase().replace(/^#/, '').trim() === fol);
+          if (idx >= 0) {
+            orders[idx] = { ...orders[idx], ...fbOrd };
+          } else {
+            orders.push(fbOrd);
+          }
+        }
+      } catch (_) {}
+    }
 
     const matched = orders.filter(o => {
       const oFolio = o.folio.toUpperCase().replace(/^#/, '').trim();

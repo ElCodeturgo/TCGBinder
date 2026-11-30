@@ -105,6 +105,7 @@ const app = {
     if (this.state.myOrders && this.state.myOrders.length > 0) {
       this.refreshMyOrders();
     }
+    this.listenMyOrdersFirebase();
 
     // 3. Cargar catálogo desde la API y sincronizar en tiempo real con Firebase RTDB
     await this.loadCatalog();
@@ -567,8 +568,8 @@ const app = {
       // Excluir cartas que estén actualmente en subasta
       if (c.inAuction) return false;
 
-      // Si el filtro de 'Solo En Bodega' está activo, excluir cartas sin stock
-      if (this.state.inStockOnly && (c.stock || 0) <= 0) return false;
+      // REGLA: Cartas que están en 0 en la DB (CRM / Firebase) no aparecen en la web (solo mostrar cartas en stock)
+      if ((parseInt(c.stock, 10) || 0) <= 0) return false;
 
       // 1. Búsqueda por texto (nombre, código o tipo)
       if (search) {
@@ -1806,7 +1807,9 @@ const app = {
         const newStock = copies.reduce((s, cp) => s + (parseInt(cp.quantity, 10) || 0), 0);
         pendingUpdates.push({ safeKey, newStock, copies, cardId: fbCard.id || item.id });
 
-        const unitPrice = Number(fbCard.priceMXN || item.priceMXN || 5);
+        const isFoil = (fbCard.finish || item.finish || '').toLowerCase().includes('foil') || (fbCard.finish || item.finish || '').toLowerCase().includes('holo');
+        const isChoque = (fbCard.tcg || item.tcg || '').toLowerCase().includes('choque');
+        const unitPrice = isChoque ? Math.max(5.00, Number(fbCard.priceMXN || item.priceMXN || 5)) : roundPriceCustom(fbCard.priceMXN || item.priceMXN || 5, isFoil);
         subtotal += unitPrice * qty;
         validatedItems.push({
           id: fbCard.id || item.id,
@@ -3191,6 +3194,23 @@ Sideboard:
       const countForTicket = isInStock ? Math.min(qty, stock) : 0;
       const subtotal = countForTicket * unitPrice;
 
+      // Buscar si existen versiones alternas o foil en existencia de la misma carta
+      const alternatives = this.state.cards.filter(c => {
+        if (!c || c.id === (card?.id)) return false;
+        if ((parseInt(c.stock, 10) || 0) <= 0) return false;
+        return this.normalizeCardName(c.name) === this.normalizeCardName(cardName);
+      }).map(alt => ({
+        id: alt.id,
+        name: alt.name,
+        code: alt.code,
+        expansion: alt.expansion || alt.set,
+        finish: alt.finish || 'Normal',
+        variant: alt.variant || '',
+        priceMXN: Math.max(5.00, Number(alt.priceMXN || 0)),
+        stock: alt.stock || 0,
+        card: alt
+      }));
+
       parsedRows.push({
         section: currentSection,
         requestedQty: qty,
@@ -3203,7 +3223,8 @@ Sideboard:
         isInStock: isInStock,
         unitPrice: unitPrice,
         countForTicket: countForTicket,
-        subtotal: subtotal
+        subtotal: subtotal,
+        alternatives: alternatives
       });
     }
 
@@ -3213,7 +3234,31 @@ Sideboard:
     }
 
     this.state.quotedDeckItems = parsedRows;
+    this.renderDeckQuoteResults();
 
+    // Guardar cotización en el historial de Mi Cuenta
+    const quoteSummary = {
+      id: `quote-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      name: parsedRows.find(r => r.section === 'Legend' || r.section === 'Champion')?.matchedName || 'Baraja Rift Atlas',
+      totalCards: parsedRows.reduce((sum, r) => sum + r.requestedQty, 0),
+      inStockCount: (this.state.quotedDeckItems || []).filter(r => r.isInStock).reduce((s, r) => s + r.countForTicket, 0),
+      outStockCount: (this.state.quotedDeckItems || []).filter(r => !r.isInStock).reduce((s, r) => s + r.requestedQty, 0),
+      totalTicket: (this.state.quotedDeckItems || []).filter(r => r.isInStock).reduce((s, r) => s + r.subtotal, 0)
+    };
+    this.state.myQuotes.unshift(quoteSummary);
+    if (this.state.myQuotes.length > 20) this.state.myQuotes.pop();
+    localStorage.setItem('tcgbinder_my_quotes', JSON.stringify(this.state.myQuotes));
+
+    const container = document.getElementById('deckResultsContainer');
+    if (container) {
+      container.classList.remove('hidden');
+      container.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  },
+
+  renderDeckQuoteResults() {
+    const parsedRows = this.state.quotedDeckItems || [];
     let totalTicket = 0;
     let totalInStockCount = 0;
     let totalOutStockCount = 0;
@@ -3241,14 +3286,14 @@ Sideboard:
     // Renderizar Filas de la Tabla
     const tbody = document.getElementById('deckQuoteTbody');
     if (tbody) {
-      tbody.innerHTML = parsedRows.map((r) => {
+      tbody.innerHTML = parsedRows.map((r, idx) => {
         const thumbUrl = r.card ? this.resolveCardImageUrl(r.card) : '';
         const fallbackGradient = r.card ? this.getCardGradient(r.card.domain, r.card.rarity) : 'linear-gradient(135deg, #334155, #0f172a)';
 
         const statusClass = r.isInStock ? 'deck-text-green' : 'deck-text-red';
         const statusBadge = r.isInStock
           ? `<span class="deck-badge-green">✅ En Existencia (${r.stock} disp.)</span>`
-          : `<span class="deck-badge-red">❌ Agotada en Bodega</span>`;
+          : `<span class="deck-badge-orange" style="background:rgba(245,158,11,0.15); color:var(--gold); border:1px solid rgba(245,158,11,0.35); border-radius:999px; padding:2px 8px; font-size:0.75rem; font-weight:600;">⏳ Recibimos Sobre Pedido</span>`;
 
         const priceText = r.card
           ? `$${r.unitPrice.toFixed(2)} MXN`
@@ -3256,7 +3301,20 @@ Sideboard:
 
         const subtotalHtml = r.isInStock
           ? `<strong class="deck-subtotal-green">$${r.subtotal.toFixed(2)} MXN</strong>`
-          : `<span class="deck-subtotal-red">$0.00 MXN <small>(Agotada)</small></span>`;
+          : `<span class="deck-subtotal-orange" style="color:var(--gold); font-size:0.78rem;">📲 Sobre Pedido</span>`;
+
+        const altSectionHtml = (r.alternatives && r.alternatives.length > 0) ? `
+          <div class="deck-alt-options" style="margin-top:6px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.3); border-radius:6px; padding:4px 8px;">
+            <span style="color:var(--cyan); font-size:0.73rem; font-weight:700;">✨ Versiones en existencia para elegir:</span>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
+              ${r.alternatives.map(alt => `
+                <button type="button" class="btn-swap-alt" onclick="app.swapQuotedCard(${idx}, '${alt.id}')" style="background:#0f172a; border:1px solid rgba(56,189,248,0.4); color:#38bdf8; border-radius:4px; padding:2px 7px; font-size:0.72rem; cursor:pointer; font-weight:600; display:inline-flex; align-items:center; gap:4px;" title="Seleccionar versión ${alt.finish} ${alt.variant}">
+                  <span>🔄 ${alt.finish}${alt.variant ? ` (${alt.variant})` : ''} • $${alt.priceMXN.toFixed(2)} (${alt.stock} disp.)</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        ` : '';
 
         return `
           <tr class="${r.isInStock ? 'row-in-stock' : 'row-out-stock'}">
@@ -3268,7 +3326,8 @@ Sideboard:
             <td>
               <div class="deck-card-name-col">
                 <span class="deck-card-main-name ${statusClass}">${r.matchedName}</span>
-                ${r.card ? `<span class="deck-card-code-sub">${r.card.code} • ${r.card.expansion || r.card.set} • ${r.finish}</span>` : `<span class="deck-card-code-sub text-rose">No localizada</span>`}
+                ${r.card ? `<span class="deck-card-code-sub">${r.card.code} • ${r.card.expansion || r.card.set} • ${r.finish}${r.card.variant ? ` (${r.card.variant})` : ''}</span>` : `<span class="deck-card-code-sub text-rose">No localizada</span>`}
+                ${altSectionHtml}
               </div>
             </td>
             <td><span class="pill-deck-sec">${r.section}</span></td>
@@ -3281,26 +3340,44 @@ Sideboard:
         `;
       }).join('');
     }
+  },
 
-    // Guardar cotización en el historial de Mi Cuenta
-    const quoteSummary = {
-      id: `quote-${Date.now()}`,
-      timestamp: new Date().toISOString(),
-      name: parsedRows.find(r => r.section === 'Legend' || r.section === 'Champion')?.matchedName || 'Baraja Rift Atlas',
-      totalCards: parsedRows.reduce((sum, r) => sum + r.requestedQty, 0),
-      inStockCount: totalInStockCount,
-      outStockCount: totalOutStockCount,
-      totalTicket: totalTicket
-    };
-    this.state.myQuotes.unshift(quoteSummary);
-    if (this.state.myQuotes.length > 20) this.state.myQuotes.pop();
-    localStorage.setItem('tcgbinder_my_quotes', JSON.stringify(this.state.myQuotes));
+  swapQuotedCard(rowIndex, newCardId) {
+    const row = (this.state.quotedDeckItems || [])[rowIndex];
+    if (!row) return;
 
-    const container = document.getElementById('deckResultsContainer');
-    if (container) {
-      container.classList.remove('hidden');
-      container.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
+    const newCard = this.state.cards.find(c => c.id === newCardId);
+    if (!newCard) return;
+
+    row.card = newCard;
+    row.matchedName = newCard.name;
+    row.matchedCode = newCard.code;
+    row.finish = newCard.finish || 'Normal';
+    row.stock = newCard.stock || 0;
+    row.isInStock = (newCard.stock || 0) > 0;
+    row.unitPrice = Math.max(5.00, Number(newCard.priceMXN || 0));
+    row.countForTicket = row.isInStock ? Math.min(row.requestedQty, row.stock) : 0;
+    row.subtotal = row.countForTicket * row.unitPrice;
+
+    // Recalcular alternativas excluyendo la nueva seleccionada
+    row.alternatives = this.state.cards.filter(c => {
+      if (!c || c.id === newCard.id) return false;
+      if ((parseInt(c.stock, 10) || 0) <= 0) return false;
+      return this.normalizeCardName(c.name) === this.normalizeCardName(row.inputName);
+    }).map(alt => ({
+      id: alt.id,
+      name: alt.name,
+      code: alt.code,
+      expansion: alt.expansion || alt.set,
+      finish: alt.finish || 'Normal',
+      variant: alt.variant || '',
+      priceMXN: Math.max(5.00, Number(alt.priceMXN || 0)),
+      stock: alt.stock || 0,
+      card: alt
+    }));
+
+    this.renderDeckQuoteResults();
+    this.showToast(`✨ Cambiado a versión ${newCard.finish || 'Alterna'} de ${newCard.name}.`, 'success');
   },
 
   addQuotedCardsToCart() {
@@ -3556,6 +3633,43 @@ Sideboard:
       order.messages.forEach(m => this.addMessageLocally(m));
     }
     this.updateUserProfileBadges();
+    this.listenMyOrdersFirebase();
+  },
+
+  listenMyOrdersFirebase() {
+    if (!window.tcgRtdb) return;
+    const orders = this.state.myOrders || [];
+    this._orderListeners = this._orderListeners || new Set();
+
+    orders.forEach(ord => {
+      if (!ord || !ord.folio) return;
+      const cleanFolio = ord.folio.replace(/^#/, '').trim();
+      if (this._orderListeners.has(cleanFolio)) return;
+      this._orderListeners.add(cleanFolio);
+
+      const ref = window.tcgRtdb.ref(`orders/${cleanFolio}`);
+      ref.on('value', snap => {
+        const live = snap.val();
+        if (!live) return;
+
+        const local = (this.state.myOrders || []).find(o => o.folio.replace(/^#/, '').trim() === cleanFolio);
+        if (local) {
+          const oldStatus = local.status;
+          Object.assign(local, live);
+          if (Array.isArray(live.messages)) {
+            live.messages.forEach(m => this.addMessageLocally(m));
+          }
+          if (oldStatus !== live.status && (live.status === 'CANCELADO' || live.status === 'PAGO_RECHAZADO')) {
+            this.showToast(`⚠️ Tu pedido #${cleanFolio} ha sido cancelado.`, 'error');
+            this.listenUserNotifications();
+          }
+          localStorage.setItem('tcgbinder_my_orders', JSON.stringify(this.state.myOrders));
+          this.updateUserProfileBadges();
+          if (this.state.activeProfileTab === 'orders') this.renderMyOrders();
+          if (this.state.activeProfileTab === 'messages') this.renderMyMessages();
+        }
+      });
+    });
   },
 
   addMessageLocally(msg) {
