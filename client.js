@@ -223,10 +223,9 @@ const app = {
   processCatalogData(data) {
     this.state.cards = (data.singles || []).map(c => {
       const isChoque = (c.tcg || '').toLowerCase().includes('choque');
-      const isFoil = (c.finish || '').toLowerCase().includes('foil') || (c.finish || '').toLowerCase().includes('holo');
       return {
         ...c,
-        priceMXN: isChoque ? Math.max(5, Number(c.priceMXN || 5)) : roundPriceCustom(c.priceMXN, isFoil)
+        priceMXN: isChoque ? Math.max(5, Number(c.priceMXN || 5)) : roundPriceCustom(c.priceMXN, false)
       };
     });
     this.state.auctions = (data.auctions || []).filter(a => a && a.status === 'active');
@@ -294,27 +293,34 @@ const app = {
         });
 
         const existingIds = new Set();
-        this.state.cards = this.state.cards.map(localCard => {
-          existingIds.add(localCard.id);
+        const isFullCatalog = fbCards.length > 500;
+        this.state.cards = this.state.cards.reduce((acc, localCard) => {
           const remote = fbMap.get(localCard.id);
-          if (!remote) return localCard;
-          const isFoil = (remote.finish || localCard.finish || '').toLowerCase().includes('foil') || (remote.finish || localCard.finish || '').toLowerCase().includes('holo');
-          return {
+          if (!remote) {
+            if (!isFullCatalog) {
+              existingIds.add(localCard.id);
+              acc.push(localCard);
+            }
+            return acc;
+          }
+          existingIds.add(localCard.id);
+          const isChoque = (remote.tcg || localCard.tcg || '').toLowerCase().includes('choque');
+          acc.push({
             ...localCard,
             ...remote,
             stock: parseInt(remote.stock, 10) || 0,
-            priceMXN: roundPriceCustom(Number(remote.priceMXN || localCard.priceMXN || 0), isFoil)
-          };
-        });
+            priceMXN: isChoque ? Math.max(5, Number(remote.priceMXN || 5)) : roundPriceCustom(Number(remote.priceMXN || localCard.priceMXN || 0), false)
+          });
+          return acc;
+        }, []);
 
         // Añadir cartas nuevas creadas desde el PDV CRMTux (y otros TCGs como Choque de Héroes) que no estaban en el catálogo base
         fbCards.forEach(remote => {
           if (remote && remote.id && !existingIds.has(remote.id)) {
             const isChoque = (remote.tcg || '').toLowerCase().includes('choque');
-            const isFoil = (remote.finish || '').toLowerCase().includes('foil') || (remote.finish || '').toLowerCase().includes('holo');
             const finalPrice = isChoque
-              ? Math.max(5, Number(remote.priceMXN || (isFoil ? 20 : 5)))
-              : roundPriceCustom(Number(remote.priceMXN || 10), isFoil);
+              ? Math.max(5, Number(remote.priceMXN || 5))
+              : roundPriceCustom(Number(remote.priceMXN || 10), false);
             this.state.cards.unshift({
               tcg: remote.tcg || 'Riftbound',
               set: remote.set || (remote.code || 'OGN').split('-')[0],
@@ -1807,9 +1813,8 @@ const app = {
         const newStock = copies.reduce((s, cp) => s + (parseInt(cp.quantity, 10) || 0), 0);
         pendingUpdates.push({ safeKey, newStock, copies, cardId: fbCard.id || item.id });
 
-        const isFoil = (fbCard.finish || item.finish || '').toLowerCase().includes('foil') || (fbCard.finish || item.finish || '').toLowerCase().includes('holo');
         const isChoque = (fbCard.tcg || item.tcg || '').toLowerCase().includes('choque');
-        const unitPrice = isChoque ? Math.max(5.00, Number(fbCard.priceMXN || item.priceMXN || 5)) : roundPriceCustom(fbCard.priceMXN || item.priceMXN || 5, isFoil);
+        const unitPrice = isChoque ? Math.max(5.00, Number(fbCard.priceMXN || item.priceMXN || 5)) : roundPriceCustom(fbCard.priceMXN || item.priceMXN || 5, false);
         subtotal += unitPrice * qty;
         validatedItems.push({
           id: fbCard.id || item.id,
