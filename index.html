@@ -417,21 +417,24 @@
               <input type="radio" name="deliveryMethod" value="shipping" onchange="app.handleDeliveryMethodChange()" />
               <div class="radio-card-body">
                 <span class="delivery-title">🚚 Envío a Domicilio</span>
-                <span class="delivery-subtitle">Cotización oficial con Mexpost o Estafeta</span>
-                <span class="delivery-price-badge">Desde $75.00 MXN</span>
+                <span class="delivery-subtitle">Mexpost, Estafeta o DHL • Envíos Mar, Mié y Jue</span>
+                <span class="delivery-price-badge">Desde $80.00 MXN</span>
               </div>
             </label>
           </div>
 
           <!-- Bloque de Cotización de Envío (Visible solo si se elige 'shipping') -->
           <div class="shipping-quote-panel hidden" id="shippingQuotePanel">
+            <div style="background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.3); border-radius:8px; padding:0.55rem 0.75rem; margin-bottom:0.65rem; font-size:0.8rem; color:#bae6fd;">
+              📅 <strong>Días de envío:</strong> Martes, Miércoles y Jueves • Cotización automática según la cantidad de cartas en tu pedido.
+            </div>
             <label for="inputDestinationCP">Ingresa tu Código Postal de Destino (5 dígitos):</label>
             <div class="cp-input-row">
               <input type="text" id="inputDestinationCP" maxlength="5" placeholder="ej. 06600, 68000, 44100..." oninput="app.handleCPInput(this.value)" />
               <button type="button" class="btn-secondary-sm" onclick="app.calculateShippingQuote()">Cotizar Paquetería</button>
             </div>
             <div id="shippingQuotesList" class="shipping-quotes-container">
-              <!-- Rellenado con las opciones Mexpost / Estafeta -->
+              <!-- Rellenado con las opciones Mexpost / Estafeta / DHL -->
             </div>
           </div>
         </div>
@@ -496,6 +499,19 @@
             <div class="form-group full-width hidden" id="groupCustAddress">
               <label for="custAddress">Dirección Completa de Envío (Calle, Número, Colonia, Ciudad, Estado):</label>
               <textarea id="custAddress" rows="2" placeholder="ej. Av. Independencia #450, Col. Centro, Tuxtepec, Oaxaca"></textarea>
+            </div>
+            <div class="form-group full-width hidden" id="groupDhlExtra" style="background:rgba(245,158,11,0.09); border:1px solid rgba(245,158,11,0.35); border-radius:10px; padding:0.75rem;">
+              <div style="font-size:0.8rem; font-weight:700; color:#fbbf24; margin-bottom:0.55rem;">
+                📦 Datos adicionales requeridos para guía DHL
+              </div>
+              <div class="form-group" style="margin-bottom:0.6rem;">
+                <label for="custDhlEmail">✉️ Correo electrónico de quien recibe *:</label>
+                <input type="email" id="custDhlEmail" placeholder="correo-destinatario@ejemplo.com" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="custDhlReference">🏠 Referencia del domicilio (color de casa, local, etc.) *:</label>
+                <textarea id="custDhlReference" rows="2" placeholder="Ej. Casa color azul con portón negro, frente a tienda / local, entre calle X y Y..."></textarea>
+              </div>
             </div>
           </div>
         </div>
@@ -979,7 +995,7 @@ MainDeck:
               📤 Enviar Cotización a Tienda
             </button>
             <button type="button" class="btn-deck-whatsapp" id="btnDeckWhatsApp" onclick="app.askDeckMissingWhatsApp()">
-              📲 WhatsApp Directo
+              📲 Faltantes Sobre Pedido (WhatsApp)
             </button>
           </div>
         </div>

@@ -87,6 +87,31 @@ function saveJSON(filePath, data) {
   }
 }
 
+function roundPriceCustom(val, isFoil = false) {
+  val = Math.max(5.00, Number(val || 0));
+  const intPart = Math.floor(val);
+  const cents = Math.round((val - intPart) * 100) / 100;
+  let rounded = intPart;
+  if (cents === 0) {
+    rounded = intPart;
+  } else if (cents <= 0.50) {
+    rounded = intPart + 0.50;
+  } else {
+    rounded = intPart + 1.00;
+  }
+  if (isFoil) {
+    rounded += 5.00;
+  }
+  return Math.max(5.00, rounded);
+}
+
+function getEffectiveCardPrice(card) {
+  if (!card) return 5.00;
+  const isChoque = (card.tcg || '').toLowerCase().includes('choque');
+  const isFoil = (card.finish || '').toLowerCase().includes('foil') || (card.finish || '').toLowerCase().includes('holo');
+  return isChoque ? Math.max(5.00, Number(card.priceMXN || 5)) : roundPriceCustom(card.priceMXN, false);
+}
+
 const FIREBASE_DB_HOST = 'tcgbinderdb-default-rtdb.firebaseio.com';
 const DEFAULT_TELEGRAM_TOKEN = '9159740611:AAHd7Ue710lF7qWuSUVGQ_cU6iBCLlXS5jc';
 const DEFAULT_TELEGRAM_CHAT_ID = '-5397611658';
@@ -327,138 +352,108 @@ let orders = loadJSON(ORDERS_FILE, []);
 let quotes = loadJSON(QUOTES_FILE, []);
 let telegramLogs = loadJSON(TELEGRAM_LOGS_FILE, []);
 
-// --- Cotizador Mexpost y Estafeta (Origen 68314) ---
-function quoteShippingFromTuxtepec(destCP, weightKg = 0.5) {
+// --- Cotizador Oficial de Guías (Mexpost, Estafeta y DHL — Origen 68314) ---
+const SHIPPING_DISPATCH_DAYS = 'Martes, Miércoles y Jueves';
+const SHIPPING_TARIFFS = {
+  mexpost_sobre_1kg: {
+    id: 'mexpost-sobre-1kg',
+    carrier: 'Mexpost',
+    service: 'Sobre de burbuja (máx. 1 kg)',
+    deliveryDays: '3 a 7 días hábiles',
+    price: 80.00,
+    requiresDhlInfo: false,
+    description: 'Ideal para hasta 90 cartas en sobre acolchado. Envíos Mar, Mié y Jue.'
+  },
+  mexpost_caja_1kg: {
+    id: 'mexpost-caja-1kg',
+    carrier: 'Mexpost',
+    service: 'Caja o sobre burbuja gigante (máx. 1 kg)',
+    deliveryDays: '3 a 7 días hábiles',
+    price: 95.00,
+    requiresDhlInfo: false,
+    description: 'Para pedidos mayores a 90 cartas en caja o sobre gigante. Envíos Mar, Mié y Jue.'
+  },
+  mexpost_caja_2kg: {
+    id: 'mexpost-caja-2kg',
+    carrier: 'Mexpost',
+    service: 'Caja o sobre burbuja gigante (máx. 2 kg)',
+    deliveryDays: '3 a 7 días hábiles',
+    price: 120.00,
+    requiresDhlInfo: false,
+    description: 'Para lotes grandes de más de 1 kg (hasta 2 kg). Envíos Mar, Mié y Jue.'
+  },
+  estafeta_dia_siguiente_1kg: {
+    id: 'estafeta-dia-siguiente-1kg',
+    carrier: 'Estafeta Día Siguiente',
+    service: 'Día siguiente (máx. 1 kg)',
+    deliveryDays: 'Día siguiente hábil',
+    price: 280.00,
+    requiresDhlInfo: false,
+    description: 'Entrega urgente al día siguiente hábil. Envíos Mar, Mié y Jue.'
+  },
+  estafeta_terrestre_5kg: {
+    id: 'estafeta-terrestre-5kg',
+    carrier: 'Estafeta Terrestre',
+    service: 'Terrestre (máx. 5 kg)',
+    deliveryDays: '2 a 5 días hábiles',
+    price: 330.00,
+    requiresDhlInfo: false,
+    description: 'Servicio terrestre hasta 5 kg con cobertura nacional. Envíos Mar, Mié y Jue.'
+  },
+  dhl_dia_siguiente_1kg: {
+    id: 'dhl-dia-siguiente-1kg',
+    carrier: 'DHL Día Siguiente',
+    service: 'Día siguiente (máx. 1 kg)',
+    deliveryDays: 'Día siguiente hábil',
+    price: 250.00,
+    requiresDhlInfo: true,
+    description: 'DHL Express 1 kg (requiere correo de destinatario y referencia del domicilio).'
+  },
+  dhl_terrestre_5kg: {
+    id: 'dhl-terrestre-5kg',
+    carrier: 'DHL Terrestre',
+    service: 'Terrestre (máx. 5 kg)',
+    deliveryDays: '2 a 5 días hábiles',
+    price: 300.00,
+    requiresDhlInfo: true,
+    description: 'DHL Terrestre hasta 5 kg (requiere correo de destinatario y referencia del domicilio).'
+  }
+};
+
+function quoteShippingFromTuxtepec(destCP, totalCards = 1) {
   const cleanCP = String(destCP || '').trim().padStart(5, '0');
-  const prefix2 = cleanCP.substring(0, 2);
-  const pNum = parseInt(prefix2, 10);
+  const count = Math.max(1, parseInt(totalCards, 10) || 1);
 
-  // Zona 1: Local / Regional (Oaxaca 68-71, Veracruz 91-96, Puebla 72-75)
-  if (pNum >= 68 && pNum <= 75 || pNum >= 91 && pNum <= 96) {
-    return {
-      destinationCP: cleanCP,
-      zone: 'Regional / Sureste Cercano',
-      quotes: [
-        {
-          id: 'mexpost-standard',
-          carrier: 'Mexpost (Correos de México)',
-          service: 'Servicio Postal Registrado / Mexpost',
-          deliveryDays: '3 a 6 días hábiles',
-          price: 75.00,
-          description: 'Entrega económica oficial con guía de rastreo Sepomex.'
-        },
-        {
-          id: 'estafeta-terrestre',
-          carrier: 'Estafeta',
-          service: 'Estafeta Terrestre Express',
-          deliveryDays: '1 a 3 días hábiles',
-          price: 155.00,
-          description: 'Servicio prioritario garantizado con recolección directa.'
-        }
-      ]
-    };
+  let quotes;
+  if (count <= 90) {
+    // 90 cartas o menos: opciones 1, 4 y 5
+    quotes = [
+      { ...SHIPPING_TARIFFS.mexpost_sobre_1kg },
+      { ...SHIPPING_TARIFFS.estafeta_dia_siguiente_1kg },
+      { ...SHIPPING_TARIFFS.estafeta_terrestre_5kg }
+    ];
+  } else if (count > 500) {
+    // Superior a 500 cartas (>1 kg aprox.): opción 3 (hasta 2 kg), 5 y 7
+    quotes = [
+      { ...SHIPPING_TARIFFS.mexpost_caja_2kg },
+      { ...SHIPPING_TARIFFS.estafeta_terrestre_5kg },
+      { ...SHIPPING_TARIFFS.dhl_terrestre_5kg }
+    ];
+  } else {
+    // Superior a 90 cartas: opciones 2, 5 y 7
+    quotes = [
+      { ...SHIPPING_TARIFFS.mexpost_caja_1kg },
+      { ...SHIPPING_TARIFFS.estafeta_terrestre_5kg },
+      { ...SHIPPING_TARIFFS.dhl_terrestre_5kg }
+    ];
   }
 
-  // Zona 2: Centro & Bajío (CDMX 00-19, Edomex 50-57, Hidalgo 42-43, Morelos 62, Querétaro 76, Guanajuato 36-38)
-  if ((pNum >= 0 && pNum <= 19) || (pNum >= 50 && pNum <= 57) || (pNum >= 42 && pNum <= 43) || pNum === 62 || pNum === 76 || (pNum >= 36 && pNum <= 38)) {
-    return {
-      destinationCP: cleanCP,
-      zone: 'Centro y Bajío',
-      quotes: [
-        {
-          id: 'mexpost-standard',
-          carrier: 'Mexpost (Correos de México)',
-          service: 'Servicio Postal Mexpost Nacional',
-          deliveryDays: '4 a 7 días hábiles',
-          price: 89.00,
-          description: 'Económico y seguro a cualquier código postal del país.'
-        },
-        {
-          id: 'estafeta-terrestre',
-          carrier: 'Estafeta',
-          service: 'Estafeta Terrestre Express',
-          deliveryDays: '2 a 3 días hábiles',
-          price: 185.00,
-          description: 'Alta velocidad con seguro de extravío incluido.'
-        }
-      ]
-    };
-  }
-
-  // Zona 3: Occidente y Golfo / Sur Profundo (Jalisco 44-49, Michoacán 58-61, Chiapas 29-30, Tabasco 86)
-  if ((pNum >= 44 && pNum <= 49) || (pNum >= 58 && pNum <= 61) || (pNum >= 29 && pNum <= 30) || pNum === 86) {
-    return {
-      destinationCP: cleanCP,
-      zone: 'Occidente y Golfo',
-      quotes: [
-        {
-          id: 'mexpost-standard',
-          carrier: 'Mexpost (Correos de México)',
-          service: 'Mexpost Estándar',
-          deliveryDays: '5 a 8 días hábiles',
-          price: 98.00,
-          description: 'Rastreo nacional en línea vía Correos de México.'
-        },
-        {
-          id: 'estafeta-terrestre',
-          carrier: 'Estafeta',
-          service: 'Estafeta Terrestre Express',
-          deliveryDays: '2 a 4 días hábiles',
-          price: 205.00,
-          description: 'Servicio courier premium con acuse de recibo.'
-        }
-      ]
-    };
-  }
-
-  // Zona 4: Norte & Península (Nuevo León 64-67, Coahuila 25-27, Chihuahua 31-33, Sonora 83-85, Yucatán 97, Quintana Roo 77)
-  if ((pNum >= 64 && pNum <= 67) || (pNum >= 25 && pNum <= 27) || (pNum >= 31 && pNum <= 33) || (pNum >= 83 && pNum <= 85) || pNum === 97 || pNum === 77) {
-    return {
-      destinationCP: cleanCP,
-      zone: 'Norte y Península',
-      quotes: [
-        {
-          id: 'mexpost-standard',
-          carrier: 'Mexpost (Correos de México)',
-          service: 'Mexpost Nacional Distante',
-          deliveryDays: '5 a 9 días hábiles',
-          price: 115.00,
-          description: 'Cobertura a toda la república mexicana.'
-        },
-        {
-          id: 'estafeta-terrestre',
-          carrier: 'Estafeta',
-          service: 'Estafeta Terrestre Nacional',
-          deliveryDays: '3 a 5 días hábiles',
-          price: 235.00,
-          description: 'Rastreo satelital punto a punto.'
-        }
-      ]
-    };
-  }
-
-  // Zona 5: Fronteras Extremas / Zona Extendida (Baja California 21-22, BCS 23)
   return {
     destinationCP: cleanCP,
-    zone: 'Nacional / Zona Extendida',
-    quotes: [
-      {
-        id: 'mexpost-standard',
-        carrier: 'Mexpost (Correos de México)',
-        service: 'Mexpost Nacional Zona Fronteriza',
-        deliveryDays: '6 a 10 días hábiles',
-        price: 135.00,
-        description: 'La opción más económica para penínsulas y zonas lejanas.'
-      },
-      {
-        id: 'estafeta-terrestre',
-        carrier: 'Estafeta',
-        service: 'Estafeta Terrestre Zona Extendida',
-        deliveryDays: '3 a 6 días hábiles',
-        price: 265.00,
-        description: 'Entrega en domicilio garantizada con Estafeta.'
-      }
-    ]
+    totalCards: count,
+    dispatchDays: SHIPPING_DISPATCH_DAYS,
+    zone: count <= 90 ? 'Hasta 90 cartas (Opciones 1, 4 y 5)' : 'Más de 90 cartas (Opciones 2/3, 5 y 7)',
+    quotes
   };
 }
 
@@ -657,9 +652,9 @@ function updateOrderStatus(folio, action, reason = '') {
   }
 
   if (act === 'rechazado' || act === 'cancelado') {
-    order.status = 'PAGO_RECHAZADO';
+    order.status = 'CANCELADO';
     order.rejectedAt = new Date().toISOString();
-    order.rejectionReason = reason || 'No se localizó la transferencia en Banxico CEP';
+    order.rejectionReason = reason || (act === 'cancelado' ? 'Cancelado por administración' : 'No se localizó la transferencia en Banxico CEP');
 
     // Regresar inventario a bodega
     for (const item of (order.items || [])) {
@@ -671,19 +666,36 @@ function updateOrderStatus(folio, action, reason = '') {
     saveJSON(INVENTORY_FILE, inventory);
     syncDeductionToGoogleSheet(order.items, true);
 
-    order.messages.unshift({
+    const cancelMsg = {
       id: `msg-${Date.now()}`,
       timestamp: new Date().toISOString(),
-      title: '⚠️ Comprobante de Pago Rechazado',
-      text: `El pago para el pedido #${order.folio} no pudo ser validado (${order.rejectionReason}). Las cartas fueron reincorporadas al inventario de bodega. Por favor contáctanos por WhatsApp al +52 1 229 210 5146 si crees que se trata de un error.`,
-      type: 'error'
-    });
+      title: `❌ Pedido #${order.folio} Cancelado`,
+      text: `Tu pedido #${order.folio} por $${Number(order.total || 0).toFixed(2)} MXN fue cancelado (${order.rejectionReason}) y las cartas apartadas regresaron al inventario de bodega. Si tienes dudas, contáctanos por WhatsApp al +52 1 229 210 5146.`,
+      type: 'error',
+      folio: order.folio
+    };
+    order.messages.unshift(cancelMsg);
     saveJSON(ORDERS_FILE, orders);
     restoreOrderStockInFirebase(order.items);
-    syncOrderUpdateToFirebase(order.folio, 'CANCELADO', { stockReturned: true });
+    syncOrderUpdateToFirebase(order.folio, 'CANCELADO', { 
+      stockReturned: true,
+      messages: order.messages 
+    });
 
-    sendTelegramTextMessage(`❌ <b>PEDIDO #${order.folio} RECHAZADO</b>\n━━━━━━━━━━━━━━━━━━━━━━\n👤 <b>Cliente:</b> ${order.customerName}\n⚠️ <b>Motivo:</b> ${order.rejectionReason}\n📦 <b>Inventario:</b> Cartas devueltas al stock de bodega automáticamente.`);
-    return { success: true, order, message: `Pedido #${order.folio} rechazado e inventario restablecido.` };
+    // Enviar notificación instantánea a userNotifications para el cliente en la web
+    const cEmail = order.customerEmail || order.email;
+    if (cEmail) {
+      const emailKey = cEmail.replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
+      try {
+        firebaseRequest('PUT', `/userNotifications/${emailKey}/${cancelMsg.id}.json`, {
+          ...cancelMsg,
+          read: false
+        });
+      } catch (_) {}
+    }
+
+    sendTelegramTextMessage(`❌ <b>PEDIDO #${order.folio} CANCELADO</b>\n━━━━━━━━━━━━━━━━━━━━━━\n👤 <b>Cliente:</b> ${order.customerName}\n⚠️ <b>Motivo:</b> ${order.rejectionReason}\n📦 <b>Inventario:</b> Cartas devueltas al stock de bodega automáticamente.\n📱 <i>Se notificó al cliente en la web en "Mis Pedidos".</i>`);
+    return { success: true, order, message: `Pedido #${order.folio} cancelado e inventario restablecido.` };
   }
 
   if (act === 'entregado' || act === 'enviado') {
@@ -733,9 +745,13 @@ function sendTelegramNotification(order) {
     ? `🏦 <b>Forma de Pago:</b> Transferencia / Depósito SPEI\n🏷️ <b>Concepto a buscar en tu banco:</b> <code>${order.paymentConcept || 'N/A'}</code>\n💰 <b>Monto a Transferir:</b> $${Number(order.total || 0).toFixed(2)} MXN\n⏳ <b>Estado:</b> PAGO EN PROCESO (Esperando transferencia del cliente)`
     : `💵 <b>Forma de Pago:</b> Efectivo contra entrega en tienda física (Bodega Tuxtepec)`;
 
+  const dhlDetails = (order.dhlRecipientEmail || order.dhlAddressReference)
+    ? `${order.dhlRecipientEmail ? `\n✉️ <b>Correo destinatario (DHL):</b> ${order.dhlRecipientEmail}` : ''}${order.dhlAddressReference ? `\n🧭 <b>Referencia domicilio:</b> ${order.dhlAddressReference}` : ''}`
+    : '';
+
   const deliveryDetails = order.deliveryMethod === 'pickup'
     ? `🏬 <b>Tipo de Entrega:</b> En Tienda Física Tuxtepec (C.P. 68314)\n🚚 <b>Costo de Envío:</b> $0.00 MXN`
-    : `📦 <b>Tipo de Envío:</b> A Domicilio (${order.carrier || 'Mexpost'})\n📍 <b>Destino:</b> C.P. ${order.destinationCP || 'N/A'}\n🏠 <b>Dirección:</b> ${order.shippingAddress || 'Acordar por chat'}\n🚚 <b>Costo de Envío:</b> $${Number(order.shippingCost || 0).toFixed(2)} MXN`;
+    : `📦 <b>Tipo de Envío:</b> A Domicilio (${order.carrier || 'Mexpost'})\n📍 <b>Destino:</b> C.P. ${order.destinationCP || 'N/A'}\n🏠 <b>Dirección:</b> ${order.shippingAddress || 'Acordar por chat'}${dhlDetails}\n🚚 <b>Costo de Envío:</b> $${Number(order.shippingCost || 0).toFixed(2)} MXN`;
 
   const waMsg = `Hola ${order.customerName}, te escribimos de TCGBinder Tuxtepec sobre tu pedido #${order.folio} por $${Number(order.total || 0).toFixed(2)} MXN.`;
   const waUrl = formatWhatsAppUrl(order.customerPhone, waMsg);
@@ -908,7 +924,10 @@ async function handleRequest(req, res) {
         { id: 'pokemon', name: 'Pokémon TCG', active: false, count: 0, tag: 'Próximamente' },
         { id: 'heroes', name: 'Choque de Héroes', active: true, count: 723 }
       ],
-      singles: inventory,
+      singles: inventory.map(c => ({
+        ...c,
+        priceMXN: getEffectiveCardPrice(c)
+      })),
       auctions: auctions.filter(a => a.status === 'active'),
       stats: {
         totalCards: inventory.length,
@@ -919,16 +938,17 @@ async function handleRequest(req, res) {
     return;
   }
 
-  // 2. Cotizador de Envíos Mexpost / Estafeta
+  // 2. Cotizador Oficial de Envíos (Mexpost, Estafeta y DHL)
   if (reqUrl.pathname === '/api/shipping/quote' && req.method === 'POST') {
     const payload = await parseBody(req);
     const destCP = payload.destinationCP;
+    const totalCards = Math.max(1, parseInt(payload.totalCards, 10) || 1);
     if (!destCP || !/^\d{5}$/.test(destCP)) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Ingresa un código postal mexicano válido de 5 dígitos' }));
       return;
     }
-    const quoteResult = quoteShippingFromTuxtepec(destCP);
+    const quoteResult = quoteShippingFromTuxtepec(destCP, totalCards);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       originCP: STORE_CP,
@@ -941,7 +961,7 @@ async function handleRequest(req, res) {
   // 3. Creación de Pedido / Checkout y Notificación a Telegram
   if (reqUrl.pathname === '/api/orders/checkout' && req.method === 'POST') {
     const payload = await parseBody(req);
-    const { items, customer, deliveryMethod, paymentMethod, carrier, shippingCost, destinationCP, shippingAddress } = payload;
+    const { items, customer, deliveryMethod, paymentMethod, carrier, shippingCost, destinationCP, shippingAddress, dhlRecipientEmail, dhlAddressReference } = payload;
 
     if (!items || items.length === 0) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -952,6 +972,13 @@ async function handleRequest(req, res) {
     if (!customer || !customer.name || !customer.phone) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Nombre y teléfono de contacto son obligatorios.' }));
+      return;
+    }
+
+    const isDhlCarrier = deliveryMethod === 'shipping' && String(carrier || '').toLowerCase().includes('dhl');
+    if (isDhlCarrier && (!String(dhlRecipientEmail || '').trim() || !String(dhlAddressReference || '').trim())) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Para envíos por DHL es obligatorio indicar el correo de quien recibe y una referencia del domicilio.' }));
       return;
     }
 
@@ -1061,7 +1088,7 @@ async function handleRequest(req, res) {
       }
       if (localCard) localCard.stock = newStock;
 
-      const unitPrice = Number(card.priceMXN || cartItem.priceMXN || 5);
+      const unitPrice = getEffectiveCardPrice(card);
       const itemTotal = unitPrice * qty;
       subtotal += itemTotal;
 
@@ -1105,6 +1132,8 @@ async function handleRequest(req, res) {
       carrier: carrier || 'Mexpost',
       destinationCP: destinationCP || STORE_CP,
       shippingAddress: shippingAddress || '',
+      dhlRecipientEmail: String(dhlRecipientEmail || '').trim(),
+      dhlAddressReference: String(dhlAddressReference || '').trim(),
       shippingCost: sCost,
       subtotal: round2(subtotal),
       total: round2(total),
@@ -1264,6 +1293,21 @@ async function handleRequest(req, res) {
     const cleanPhone = (phone || '').replace(/\D/g, '');
     const cleanEmail = (email || '').toLowerCase().trim();
     const folioList = Array.isArray(folios) ? folios.map(f => f.toUpperCase().replace(/^#/, '').trim()) : [];
+
+    // Sincronizar en vivo con Firebase RTDB para reflejar estatus reciente (ej. cancelado desde CRM)
+    for (const fol of folioList) {
+      try {
+        const fbOrd = await firebaseRequest('GET', `/orders/${fol}.json`);
+        if (fbOrd && fbOrd.folio) {
+          const idx = orders.findIndex(o => (o.folio || '').toUpperCase().replace(/^#/, '').trim() === fol);
+          if (idx >= 0) {
+            orders[idx] = { ...orders[idx], ...fbOrd };
+          } else {
+            orders.push(fbOrd);
+          }
+        }
+      } catch (_) {}
+    }
 
     const matched = orders.filter(o => {
       const oFolio = o.folio.toUpperCase().replace(/^#/, '').trim();

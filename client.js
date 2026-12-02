@@ -32,7 +32,7 @@ const app = {
     currentUser: null, // null = Visitante / Guest
     cart: [],
     deliveryMethod: 'pickup', // pickup | shipping
-    selectedCarrier: 'mexpost-standard',
+    selectedCarrier: 'mexpost-sobre-1kg',
     shippingCost: 0,
     destinationCP: '',
     shippingQuotes: [],
@@ -1292,6 +1292,7 @@ const app = {
       }
     }
 
+    this.updateDhlFieldsVisibility();
     this.updateTotals();
     this.updateUserInterface();
   },
@@ -1303,41 +1304,97 @@ const app = {
     }
   },
 
-  getShippingQuotesLocal(destCP) {
-    const cleanCP = String(destCP || '').trim().padStart(5, '0');
-    const prefix2 = cleanCP.substring(0, 2);
-    const pNum = parseInt(prefix2, 10);
-
-    let mexPrice = 89.00;
-    let estPrice = 185.00;
-
-    if ((pNum >= 68 && pNum <= 75) || (pNum >= 91 && pNum <= 96)) {
-      mexPrice = 75.00;
-      estPrice = 155.00;
-    } else if ((pNum >= 64 && pNum <= 67) || (pNum >= 25 && pNum <= 27) || (pNum >= 31 && pNum <= 33) || (pNum >= 83 && pNum <= 85) || pNum === 97 || pNum === 77) {
-      mexPrice = 115.00;
-      estPrice = 235.00;
-    } else if (pNum === 21 || pNum === 22 || pNum === 23) {
-      mexPrice = 135.00;
-      estPrice = 265.00;
-    }
-
-    return [
-      {
-        id: 'mexpost-standard',
-        carrier: 'Mexpost (Correos de México)',
-        service: 'Servicio Postal Mexpost Registrado',
-        deliveryDays: '4 a 8 días hábiles',
-        price: mexPrice
-      },
-      {
-        id: 'estafeta-terrestre',
-        carrier: 'Estafeta',
-        service: 'Estafeta Terrestre Express',
-        deliveryDays: '2 a 4 días hábiles',
-        price: estPrice
+  getTotalCartCards() {
+    return (this.state.cart || []).reduce((sum, item) => {
+      if (item && item.isAuctionLot && Array.isArray(item.auctionItems)) {
+        return sum + item.auctionItems.reduce((s, a) => s + (parseInt(a.quantity, 10) || 1), 0);
       }
-    ];
+      return sum + (parseInt(item?.quantity, 10) || 1);
+    }, 0);
+  },
+
+  isDhlSelected() {
+    if (this.state.deliveryMethod !== 'shipping') return false;
+    const chosen = (this.state.shippingQuotes || []).find(q => q.id === this.state.selectedCarrier);
+    if (chosen && chosen.requiresDhlInfo) return true;
+    return String(this.state.selectedCarrier || '').toLowerCase().includes('dhl') ||
+      String(chosen?.carrier || '').toLowerCase().includes('dhl');
+  },
+
+  updateDhlFieldsVisibility() {
+    const group = document.getElementById('groupDhlExtra');
+    if (!group) return;
+    const showDhl = this.isDhlSelected();
+    group.classList.toggle('hidden', !showDhl);
+    if (showDhl) {
+      const dhlEmailEl = document.getElementById('custDhlEmail');
+      const mainEmail = document.getElementById('custEmail')?.value.trim() || this.state.currentUser?.email || '';
+      if (dhlEmailEl && !dhlEmailEl.value.trim() && mainEmail) {
+        dhlEmailEl.value = mainEmail;
+      }
+    }
+  },
+
+  getShippingQuotesLocal(destCP, totalCards = null) {
+    const count = Math.max(1, parseInt(totalCards ?? this.getTotalCartCards(), 10) || 1);
+    const tariffs = {
+      mex1: {
+        id: 'mexpost-sobre-1kg',
+        carrier: 'Mexpost',
+        service: 'Sobre de burbuja (máx. 1 kg)',
+        deliveryDays: '3 a 7 días hábiles',
+        price: 80.00,
+        requiresDhlInfo: false
+      },
+      mex2: {
+        id: 'mexpost-caja-1kg',
+        carrier: 'Mexpost',
+        service: 'Caja o sobre burbuja gigante (máx. 1 kg)',
+        deliveryDays: '3 a 7 días hábiles',
+        price: 95.00,
+        requiresDhlInfo: false
+      },
+      mex3: {
+        id: 'mexpost-caja-2kg',
+        carrier: 'Mexpost',
+        service: 'Caja o sobre burbuja gigante (máx. 2 kg)',
+        deliveryDays: '3 a 7 días hábiles',
+        price: 120.00,
+        requiresDhlInfo: false
+      },
+      estNext: {
+        id: 'estafeta-dia-siguiente-1kg',
+        carrier: 'Estafeta Día Siguiente',
+        service: 'Día siguiente (máx. 1 kg)',
+        deliveryDays: 'Día siguiente hábil',
+        price: 280.00,
+        requiresDhlInfo: false
+      },
+      estTerr: {
+        id: 'estafeta-terrestre-5kg',
+        carrier: 'Estafeta Terrestre',
+        service: 'Terrestre (máx. 5 kg)',
+        deliveryDays: '2 a 5 días hábiles',
+        price: 330.00,
+        requiresDhlInfo: false
+      },
+      dhlTerr: {
+        id: 'dhl-terrestre-5kg',
+        carrier: 'DHL Terrestre',
+        service: 'Terrestre (máx. 5 kg)',
+        deliveryDays: '2 a 5 días hábiles',
+        price: 300.00,
+        requiresDhlInfo: true
+      }
+    };
+
+    if (count <= 90) {
+      return [tariffs.mex1, tariffs.estNext, tariffs.estTerr];
+    }
+    if (count > 500) {
+      return [tariffs.mex3, tariffs.estTerr, tariffs.dhlTerr];
+    }
+    return [tariffs.mex2, tariffs.estTerr, tariffs.dhlTerr];
   },
 
   async calculateShippingQuote() {
@@ -1347,12 +1404,13 @@ const app = {
       return;
     }
 
+    const totalCards = this.getTotalCartCards();
     const container = document.getElementById('shippingQuotesList');
-    if (container) container.innerHTML = '<span style="font-size:0.8rem; color:var(--text-secondary);">Cotizando con Mexpost y Estafeta...</span>';
+    if (container) container.innerHTML = '<span style="font-size:0.8rem; color:var(--text-secondary);">Cotizando con Mexpost, Estafeta y DHL...</span>';
 
     // Manejo local si se abrió por file:///
     if (window.location.protocol === 'file:') {
-      this.state.shippingQuotes = this.getShippingQuotesLocal(cp);
+      this.state.shippingQuotes = this.getShippingQuotesLocal(cp, totalCards);
       this.renderShippingQuotes();
       return;
     }
@@ -1361,7 +1419,7 @@ const app = {
       const res = await fetch('/api/shipping/quote', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ destinationCP: cp })
+        body: JSON.stringify({ destinationCP: cp, totalCards })
       });
       const data = await res.json();
       if (res.ok && data.quotes) {
@@ -1371,7 +1429,7 @@ const app = {
         if (container) container.innerHTML = `<span style="color:var(--rose); font-size:0.75rem;">${data.error || 'Error al cotizar'}</span>`;
       }
     } catch (e) {
-      this.state.shippingQuotes = this.getShippingQuotesLocal(cp);
+      this.state.shippingQuotes = this.getShippingQuotesLocal(cp, totalCards);
       this.renderShippingQuotes();
     }
   },
@@ -1380,25 +1438,32 @@ const app = {
     const container = document.getElementById('shippingQuotesList');
     if (!container) return;
 
-    if (!this.state.selectedCarrier && this.state.shippingQuotes.length > 0) {
-      this.state.selectedCarrier = this.state.shippingQuotes[0].id;
+    const quotes = this.state.shippingQuotes || [];
+    if (quotes.length > 0 && (!this.state.selectedCarrier || !quotes.some(q => q.id === this.state.selectedCarrier))) {
+      this.state.selectedCarrier = quotes[0].id;
     }
 
-    container.innerHTML = this.state.shippingQuotes.map(q => {
+    const totalCards = this.getTotalCartCards();
+    const tierNote = totalCards <= 90
+      ? `📦 <strong>${totalCards} carta${totalCards === 1 ? '' : 's'}</strong> (≤90 cartas) • Envíos: <strong>Martes, Miércoles y Jueves</strong>`
+      : `📦 <strong>${totalCards} cartas</strong> (>90 cartas: empaque caja o sobre gigante) • Envíos: <strong>Martes, Miércoles y Jueves</strong>`;
+
+    container.innerHTML = `<div style="font-size:0.76rem; color:var(--text-secondary); margin-bottom:0.45rem;">${tierNote}</div>` + quotes.map(q => {
       const isSel = q.id === this.state.selectedCarrier;
       if (isSel) this.state.shippingCost = q.price;
 
       return `
         <div class="carrier-quote-option ${isSel ? 'selected' : ''}" onclick="app.selectCarrier('${q.id}', ${q.price})">
           <div>
-            <div class="carrier-name">${q.carrier}</div>
+            <div class="carrier-name">${q.carrier}${q.requiresDhlInfo ? ' <span style="font-size:0.7rem; background:rgba(245,158,11,0.2); color:#fbbf24; padding:1px 6px; border-radius:999px; margin-left:4px;">Requiere correo y referencia</span>' : ''}</div>
             <div class="carrier-days">⏱️ ${q.deliveryDays} • ${q.service}</div>
           </div>
-          <div class="carrier-price">$${q.price.toFixed(2)} MXN</div>
+          <div class="carrier-price">$${Number(q.price).toFixed(2)} MXN</div>
         </div>
       `;
     }).join('');
 
+    this.updateDhlFieldsVisibility();
     this.updateTotals();
     this.updateUserInterface();
   },
@@ -1436,6 +1501,11 @@ const app = {
       return;
     }
     this.toggleCart(false);
+    if (this.state.deliveryMethod === 'shipping' && this.state.destinationCP.length === 5) {
+      this.calculateShippingQuote();
+    } else {
+      this.updateDhlFieldsVisibility();
+    }
     this.updateTotals();
     this.updateUserInterface();
     const modal = document.getElementById('checkoutDataModal');
@@ -1553,6 +1623,8 @@ const app = {
     const phone = document.getElementById('custPhone')?.value.trim();
     const email = document.getElementById('custEmail')?.value.trim() || this.state.currentUser.email || '';
     const address = document.getElementById('custAddress')?.value.trim();
+    const dhlRecipientEmail = document.getElementById('custDhlEmail')?.value.trim() || '';
+    const dhlAddressReference = document.getElementById('custDhlReference')?.value.trim() || '';
 
     if (!name || !phone) {
       this.showToast('Por favor ingresa tu Nombre y Teléfono de contacto.', 'error');
@@ -1564,8 +1636,21 @@ const app = {
       return;
     }
 
+    if (this.state.deliveryMethod === 'shipping' && this.isDhlSelected()) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(dhlRecipientEmail)) {
+        this.showToast('Para envío por DHL ingresa un correo válido de quien recibe.', 'error');
+        document.getElementById('custDhlEmail')?.focus();
+        return;
+      }
+      if (!dhlAddressReference) {
+        this.showToast('Para envío por DHL ingresa una referencia del domicilio (color de casa, local, etc.).', 'error');
+        document.getElementById('custDhlReference')?.focus();
+        return;
+      }
+    }
+
     const chosenQuote = this.state.shippingQuotes.find(q => q.id === this.state.selectedCarrier);
-    const carrierName = chosenQuote ? chosenQuote.carrier : 'Mexpost';
+    const carrierName = chosenQuote ? `${chosenQuote.carrier} (${chosenQuote.service})` : 'Mexpost';
     const methodOfPayment = this.state.paymentMethod || 'transfer';
 
     const orderPayload = {
@@ -1576,7 +1661,9 @@ const app = {
       carrier: carrierName,
       shippingCost: this.state.shippingCost,
       destinationCP: this.state.destinationCP || '68314',
-      shippingAddress: address
+      shippingAddress: address,
+      dhlRecipientEmail: this.isDhlSelected() ? dhlRecipientEmail : '',
+      dhlAddressReference: this.isDhlSelected() ? dhlAddressReference : ''
     };
 
     // Manejo local si se abrió por file:///
@@ -1861,6 +1948,8 @@ const app = {
         carrier: orderPayload.carrier || 'Mexpost',
         destinationCP: orderPayload.destinationCP || '68314',
         shippingAddress: orderPayload.shippingAddress || '',
+        dhlRecipientEmail: orderPayload.dhlRecipientEmail || '',
+        dhlAddressReference: orderPayload.dhlAddressReference || '',
         shippingCost: sCost,
         subtotal: Math.round(subtotal * 100) / 100,
         total: Math.round(total * 100) / 100,
@@ -1896,7 +1985,10 @@ const app = {
           }
           return `• <b>${i.quantity}x</b> ${i.name} (<i>${i.code}</i>) - ${i.finish} — $${Number(i.itemTotalMXN).toFixed(2)} MXN`;
         }).join('\n');
-        const htmlMsg = `⚡ <b>¡NUEVO PEDIDO REGISTRADO EN TCGBINDER!</b> ⚡\n━━━━━━━━━━━━━━━━━━━━━━\n📋 <b>Folio:</b> <code>#${folio}</code>\n👤 <b>Cliente:</b> ${newOrder.customerName}\n📱 <b>Tel:</b> ${newOrder.customerPhone}\n✉️ <b>Correo:</b> ${newOrder.customerEmail}\n🚚 <b>Entrega:</b> ${newOrder.deliveryMethod === 'pickup' ? 'En Tienda Tuxtepec' : `${newOrder.carrier} (CP ${newOrder.destinationCP}) - ${newOrder.shippingAddress}`}\n💳 <b>Pago:</b> ${methodOfPayment === 'transfer' ? `Transferencia SPEI (Concepto: <code>${paymentConcept}</code>)` : 'Efectivo en Tienda'}\n\n🃏 <b>CARTAS APARTADAS:</b>\n${itemsText}\n\n💰 <b>TOTAL: $${total.toFixed(2)} MXN</b>`;
+        const dhlInfoText = (newOrder.dhlRecipientEmail || newOrder.dhlAddressReference)
+          ? `${newOrder.dhlRecipientEmail ? `\n✉️ <b>Correo destinatario (DHL):</b> ${newOrder.dhlRecipientEmail}` : ''}${newOrder.dhlAddressReference ? `\n🧭 <b>Referencia domicilio:</b> ${newOrder.dhlAddressReference}` : ''}`
+          : '';
+        const htmlMsg = `⚡ <b>¡NUEVO PEDIDO REGISTRADO EN TCGBINDER!</b> ⚡\n━━━━━━━━━━━━━━━━━━━━━━\n📋 <b>Folio:</b> <code>#${folio}</code>\n👤 <b>Cliente:</b> ${newOrder.customerName}\n📱 <b>Tel:</b> ${newOrder.customerPhone}\n✉️ <b>Correo:</b> ${newOrder.customerEmail}\n🚚 <b>Entrega:</b> ${newOrder.deliveryMethod === 'pickup' ? 'En Tienda Tuxtepec' : `${newOrder.carrier} (CP ${newOrder.destinationCP}) - ${newOrder.shippingAddress}${dhlInfoText}`}\n💳 <b>Pago:</b> ${methodOfPayment === 'transfer' ? `Transferencia SPEI (Concepto: <code>${paymentConcept}</code>)` : 'Efectivo en Tienda'}\n\n🃏 <b>CARTAS APARTADAS:</b>\n${itemsText}\n\n💰 <b>TOTAL: $${total.toFixed(2)} MXN</b>`;
         await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

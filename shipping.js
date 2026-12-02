@@ -40,21 +40,73 @@
     extended: 'Zona Extendida (Norte / Noroeste)'
   };
 
-  // Tarifas base MXN por zona: [Mexpost Registrado, Mexpost EMS, Estafeta Terrestre, Estafeta Día Sig.]
-  const RATES = {
-    city:     [45, 90, 120, 170],
-    local:    [60, 105, 140, 195],
-    regional: [70, 120, 160, 220],
-    national: [80, 135, 180, 250],
-    extended: [95, 155, 220, 290]
-  };
+  const DISPATCH_DAYS = 'Martes, Miércoles y Jueves';
 
-  const ETAS = {
-    city:     ['2 a 3 días hábiles', '1 a 2 días hábiles', '1 a 2 días hábiles', '1 día hábil'],
-    local:    ['3 a 5 días hábiles', '2 a 3 días hábiles', '2 a 3 días hábiles', '1 día hábil'],
-    regional: ['5 a 7 días hábiles', '2 a 4 días hábiles', '2 a 4 días hábiles', '1 a 2 días hábiles'],
-    national: ['6 a 9 días hábiles', '3 a 5 días hábiles', '3 a 5 días hábiles', '2 días hábiles'],
-    extended: ['8 a 12 días hábiles', '4 a 6 días hábiles', '4 a 7 días hábiles', '2 a 3 días hábiles']
+  // Catálogo oficial de guías del proveedor
+  const CARRIER_TARIFFS = {
+    mexpost_sobre_1kg: {
+      id: 'mexpost-sobre-1kg',
+      carrier: 'Mexpost',
+      service: 'Sobre de burbuja (máx. 1 kg)',
+      deliveryDays: '3 a 7 días hábiles',
+      price: 80,
+      maxKg: 1,
+      requiresDhlInfo: false
+    },
+    mexpost_caja_1kg: {
+      id: 'mexpost-caja-1kg',
+      carrier: 'Mexpost',
+      service: 'Caja o sobre burbuja gigante (máx. 1 kg)',
+      deliveryDays: '3 a 7 días hábiles',
+      price: 95,
+      maxKg: 1,
+      requiresDhlInfo: false
+    },
+    mexpost_caja_2kg: {
+      id: 'mexpost-caja-2kg',
+      carrier: 'Mexpost',
+      service: 'Caja o sobre burbuja gigante (máx. 2 kg)',
+      deliveryDays: '3 a 7 días hábiles',
+      price: 120,
+      maxKg: 2,
+      requiresDhlInfo: false
+    },
+    estafeta_dia_siguiente_1kg: {
+      id: 'estafeta-dia-siguiente-1kg',
+      carrier: 'Estafeta Día Siguiente',
+      service: 'Entrega al día siguiente (máx. 1 kg)',
+      deliveryDays: 'Día siguiente hábil',
+      price: 280,
+      maxKg: 1,
+      requiresDhlInfo: false
+    },
+    estafeta_terrestre_5kg: {
+      id: 'estafeta-terrestre-5kg',
+      carrier: 'Estafeta Terrestre',
+      service: 'Terrestre (máx. 5 kg)',
+      deliveryDays: '2 a 5 días hábiles',
+      price: 330,
+      maxKg: 5,
+      requiresDhlInfo: false
+    },
+    dhl_dia_siguiente_1kg: {
+      id: 'dhl-dia-siguiente-1kg',
+      carrier: 'DHL Día Siguiente',
+      service: 'Express al día siguiente (máx. 1 kg)',
+      deliveryDays: 'Día siguiente hábil',
+      price: 250,
+      maxKg: 1,
+      requiresDhlInfo: true
+    },
+    dhl_terrestre_5kg: {
+      id: 'dhl-terrestre-5kg',
+      carrier: 'DHL Terrestre',
+      service: 'Terrestre (máx. 5 kg)',
+      deliveryDays: '2 a 5 días hábiles',
+      price: 300,
+      maxKg: 5,
+      requiresDhlInfo: true
+    }
   };
 
   function resolveCP(cpString, originCp = '68314') {
@@ -95,36 +147,47 @@
     };
   }
 
-  function quote(cpString, hasSealed, originCp = '68314', storeName = 'TCGBinder Tuxtepec') {
+  function quote(cpString, totalCards = 1, originCp = '68314', storeName = 'TCGBinder Tuxtepec') {
     const origin = resolveOrigin(originCp, storeName);
     const info = resolveCP(cpString, origin.cp);
     if (!info) return null;
-    const r = RATES[info.zone];
-    const e = ETAS[info.zone];
-    const mexSur = hasSealed ? 25 : 0; // Paquete con caja sellada (mayor peso volumétrico)
-    const estSur = hasSealed ? 45 : 0;
+    const count = Math.max(1, parseInt(totalCards, 10) || 1);
 
-    const quotes = [];
-    if (info.zone === 'city') {
-      quotes.push({
-        id: 'pickup_store',
-        carrier: `Recoger en Mostrador (${origin.city})`,
-        service: `Entrega personal en tienda ${storeName} (Sin costo de paquetería)`,
-        eta: 'Mismo día / Inmediato en sucursal',
-        price: 0
-      });
+    let quotes;
+    if (count <= 90) {
+      // <= 90 cartas: opciones 1, 4 y 5
+      quotes = [
+        { ...CARRIER_TARIFFS.mexpost_sobre_1kg },
+        { ...CARRIER_TARIFFS.estafeta_dia_siguiente_1kg },
+        { ...CARRIER_TARIFFS.estafeta_terrestre_5kg }
+      ];
+    } else if (count > 500) {
+      // > 500 cartas (> 1 kg aprox.): opción 3 (2 kg), 5 y 7
+      quotes = [
+        { ...CARRIER_TARIFFS.mexpost_caja_2kg },
+        { ...CARRIER_TARIFFS.estafeta_terrestre_5kg },
+        { ...CARRIER_TARIFFS.dhl_terrestre_5kg }
+      ];
+    } else {
+      // > 90 cartas: opciones 2, 5 y 7
+      quotes = [
+        { ...CARRIER_TARIFFS.mexpost_caja_1kg },
+        { ...CARRIER_TARIFFS.estafeta_terrestre_5kg },
+        { ...CARRIER_TARIFFS.dhl_terrestre_5kg }
+      ];
     }
-    quotes.push(
-      { id: 'mexpost_registrado', carrier: 'Correos de México (Mexpost)', service: 'Correo Registrado con Guía de Rastreo', eta: e[0], price: r[0] + mexSur },
-      { id: 'mexpost_ems', carrier: 'Mexpost EMS Express', service: 'Servicio Acelerado Nacional', eta: e[1], price: r[1] + mexSur },
-      { id: 'estafeta_terrestre', carrier: 'Estafeta Mexicana', service: 'Estafeta Terrestre (Guía Asegurada)', eta: e[2], price: r[2] + estSur },
-      { id: 'estafeta_dia_siguiente', carrier: 'Estafeta Express', service: 'Día Siguiente / 2 Días', eta: e[3], price: r[3] + estSur }
-    );
 
-    return { ...info, origin, quotes };
+    return {
+      ...info,
+      origin,
+      totalCards: count,
+      dispatchDays: DISPATCH_DAYS,
+      allTariffs: CARRIER_TARIFFS,
+      quotes
+    };
   }
 
-  const api = { ORIGIN, WHATSAPP_NUMBER, resolveCP, quote };
+  const api = { ORIGIN, WHATSAPP_NUMBER, DISPATCH_DAYS, CARRIER_TARIFFS, resolveCP, quote };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.TCGShipping = api;
 })(typeof window !== 'undefined' ? window : globalThis);
