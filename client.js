@@ -415,8 +415,9 @@ const app = {
     }
     container.innerHTML = unread.map(n => {
       const isWon = n.type === 'auction_won';
-      const borderCol = isWon ? 'rgba(251,191,36,0.7)' : 'rgba(244,63,94,0.65)';
-      const bgCol = isWon ? 'rgba(251,191,36,0.12)' : 'rgba(244,63,94,0.12)';
+      const isSuccess = n.type === 'success';
+      const borderCol = isWon ? 'rgba(251,191,36,0.7)' : (isSuccess ? 'rgba(16,185,129,0.75)' : 'rgba(244,63,94,0.65)');
+      const bgCol = isWon ? 'rgba(251,191,36,0.12)' : (isSuccess ? 'rgba(16,185,129,0.14)' : 'rgba(244,63,94,0.12)');
       return `
         <div style="background:${bgCol}; border:1px solid ${borderCol}; border-radius:12px; padding:0.85rem 1rem; display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap;">
           <div style="flex:1; min-width:240px;">
@@ -3758,6 +3759,12 @@ Sideboard:
           }
           if (oldStatus !== live.status && (live.status === 'CANCELADO' || live.status === 'PAGO_RECHAZADO')) {
             this.showToast(`⚠️ Tu pedido #${cleanFolio} ha sido cancelado.`, 'error');
+            this.listenUserNotifications();
+          } else if (oldStatus !== live.status && (live.status === 'ENTREGADO' || live.status === 'ENVIADO')) {
+            const msgTxt = live.status === 'ENVIADO'
+              ? `🚚 Tu pedido #${cleanFolio} ha sido enviado. ¡Gracias por tu confianza!`
+              : `✅ Tu pedido #${cleanFolio} ha sido entregado. ¡Gracias por tu confianza!`;
+            this.showToast(msgTxt, 'success');
             this.listenUserNotifications();
           }
           localStorage.setItem('tcgbinder_my_orders', JSON.stringify(this.state.myOrders));
