@@ -3334,15 +3334,24 @@ Sideboard:
     this.state.quotedDeckItems = parsedRows;
     this.renderDeckQuoteResults();
 
-    // Guardar cotización en el historial de Mi Cuenta
+    // Guardar cotización en el historial de Mi Cuenta con sus faltantes exactos (totales y parciales)
+    const missingItems = parsedRows
+      .map(r => ({
+        requestedQty: Math.max(0, r.requestedQty - (r.isInStock ? r.countForTicket : 0)),
+        matchedName: r.matchedName,
+        section: r.section
+      }))
+      .filter(m => m.requestedQty > 0);
+
     const quoteSummary = {
       id: `quote-${Date.now()}`,
       timestamp: new Date().toISOString(),
       name: parsedRows.find(r => r.section === 'Legend' || r.section === 'Champion')?.matchedName || 'Baraja Rift Atlas',
       totalCards: parsedRows.reduce((sum, r) => sum + r.requestedQty, 0),
-      inStockCount: (this.state.quotedDeckItems || []).filter(r => r.isInStock).reduce((s, r) => s + r.countForTicket, 0),
-      outStockCount: (this.state.quotedDeckItems || []).filter(r => !r.isInStock).reduce((s, r) => s + r.requestedQty, 0),
-      totalTicket: (this.state.quotedDeckItems || []).filter(r => r.isInStock).reduce((s, r) => s + r.subtotal, 0)
+      inStockCount: parsedRows.filter(r => r.isInStock).reduce((s, r) => s + r.countForTicket, 0),
+      outStockCount: missingItems.reduce((s, m) => s + m.requestedQty, 0),
+      totalTicket: parsedRows.filter(r => r.isInStock).reduce((s, r) => s + r.subtotal, 0),
+      missingItems: missingItems
     };
     this.state.myQuotes.unshift(quoteSummary);
     if (this.state.myQuotes.length > 20) this.state.myQuotes.pop();
@@ -3497,19 +3506,42 @@ Sideboard:
     this.toggleCart(true);
   },
 
+  buildMissingDeckWhatsAppUrl(deckName, missingItems) {
+    let msg = `Hola TCGBinder Tuxtepec, coticé la baraja "${deckName || 'Rift Atlas'}" en la web y me gustaría cotizar / encargar las cartas faltantes:\n\n`;
+    for (const m of missingItems) {
+      msg += `• ${m.requestedQty}x ${m.matchedName}${m.section ? ` (${m.section})` : ''}\n`;
+    }
+    msg += `\n¿Podrían cotizármelas y darme fecha estimada de llegada? ¡Gracias!`;
+    return `https://wa.me/5212292105146?text=${encodeURIComponent(msg)}`;
+  },
+
   askDeckMissingWhatsApp() {
-    const missing = (this.state.quotedDeckItems || []).filter(i => !i.isInStock);
+    const items = this.state.quotedDeckItems || [];
+    const missing = items
+      .map(i => ({
+        requestedQty: Math.max(0, i.requestedQty - (i.isInStock ? i.countForTicket : 0)),
+        matchedName: i.matchedName,
+        section: i.section
+      }))
+      .filter(m => m.requestedQty > 0);
+
     if (missing.length === 0) {
       this.showToast('¡Todas las cartas de esta baraja están disponibles en bodega!', 'success');
       return;
     }
 
-    let msg = `Hola TCGBinder Tuxtepec, coticé una baraja en la web y me gustaría encargar las cartas que no están en existencia inmediata:\n\n`;
-    for (const m of missing) {
-      msg += `• ${m.requestedQty}x ${m.matchedName} (${m.section})\n`;
-    }
-    msg += `\n¿Podrían conseguírmelas o darme fecha de llegada a tienda? ¡Gracias!`;
+    const deckName = items.find(r => r.section === 'Legend' || r.section === 'Champion')?.matchedName || 'Baraja Rift Atlas';
+    window.open(this.buildMissingDeckWhatsAppUrl(deckName, missing), '_blank');
+  },
 
+  openQuoteMissingWhatsApp(quoteId) {
+    const q = (this.state.myQuotes || []).find(x => x.id === quoteId);
+    if (!q) return;
+    if (Array.isArray(q.missingItems) && q.missingItems.length > 0) {
+      window.open(this.buildMissingDeckWhatsAppUrl(q.name, q.missingItems), '_blank');
+      return;
+    }
+    const msg = `Hola TCGBinder Tuxtepec, coticé la baraja "${q.name || 'Baraja Rift Atlas'}" (${q.outStockCount || 0} cartas faltantes) y me gustaría encargarlas sobre pedido. ¡Gracias!`;
     window.open(`https://wa.me/5212292105146?text=${encodeURIComponent(msg)}`, '_blank');
   },
 
@@ -3963,6 +3995,8 @@ Sideboard:
         statusBadgeHtml = `<span class="badge-status-pending">🟡 Esperando Transferencia SPEI</span>`;
       } else if (order.status === 'PAGO_EN_VALIDACION' || order.status === 'PAGADO_SPEI_VERIFICADO') {
         statusBadgeHtml = `<span class="badge-status-validating">🔵 Comprobante en Revisión Bancaria</span>`;
+      } else if (order.status === 'AUTORIZADA') {
+        statusBadgeHtml = `<span class="badge-status-prepared">✅ Pedido Autorizado — Enviado a Bodega</span>`;
       } else if (order.status === 'EN_PREPARACION') {
         statusBadgeHtml = `<span class="badge-status-prepared">🟢 ¡Pago Validado! En Preparación en Bodega</span>`;
       } else if (order.status === 'PAGO_RECHAZADO') {
@@ -4037,8 +4071,8 @@ Sideboard:
               </button>
             ` : ''}
 
-            <button type="button" class="btn-delete-order-sm" onclick="app.deleteMyOrder('${order.folio}')" style="background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); color:#fca5a5; border-radius:6px; padding:0.4rem 0.75rem; font-size:0.75rem; cursor:pointer; margin-left:auto; display:inline-flex; align-items:center; gap:0.3rem;" title="Descartar este pedido de prueba">
-              🗑️ Descartar Pedido
+            <button type="button" class="btn-delete-order-sm" onclick="app.deleteMyOrder('${order.folio}')" style="background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); color:#fca5a5; border-radius:6px; padding:0.4rem 0.75rem; font-size:0.75rem; cursor:pointer; margin-left:auto; display:inline-flex; align-items:center; gap:0.3rem;" title="Quitar este pedido de tu vista local">
+              🗑️ Quitar de la vista
             </button>
           </div>
         </div>
@@ -4112,6 +4146,17 @@ Sideboard:
           <div class="text-rose">Faltantes a conseguir: <strong>${q.outStockCount || 0}</strong></div>
           <div class="text-cyan">Ticket Bodega: <strong>$${Number(q.totalTicket || 0).toFixed(2)} MXN</strong></div>
         </div>
+        ${(q.outStockCount > 0 || (q.missingItems && q.missingItems.length > 0)) ? `
+          <div style="margin-top:0.65rem; display:flex; justify-content:flex-end;">
+            <button type="button" class="btn-deck-whatsapp" style="padding:0.45rem 0.85rem; font-size:0.8rem;" onclick="app.openQuoteMissingWhatsApp('${q.id}')">
+              📲 Cotizar Faltantes por WhatsApp
+            </button>
+          </div>
+        ` : `
+          <div style="margin-top:0.5rem; font-size:0.78rem; color:var(--emerald);">
+            ✅ Baraja completa disponible en bodega.
+          </div>
+        `}
       </div>
     `).join('');
   },
@@ -4145,31 +4190,23 @@ Sideboard:
     `).join('');
   },
 
-  async clearClientHistory() {
-    if (!confirm('¿Deseas vaciar los pedidos y cotizaciones de prueba para comenzar desde cero?')) {
+  clearClientHistory() {
+    if (!confirm('¿Deseas limpiar tu historial local de pedidos, mensajes y cotizaciones en este navegador? (Esto solo limpia tu vista; no afecta pedidos entregados ni el inventario de la tienda.)')) {
       return;
     }
     localStorage.removeItem('tcgbinder_my_orders');
     localStorage.removeItem('tcgbinder_my_messages');
     localStorage.removeItem('tcgbinder_my_quotes');
-    localStorage.removeItem('tcgbinder_cart');
     this.state.myOrders = [];
     this.state.myMessages = [];
     this.state.myQuotes = [];
-    this.state.cart = [];
 
-    // Limpiar también en el servidor backend
-    try {
-      await fetch('/api/admin/reset-orders', { method: 'POST' });
-    } catch (e) {}
-
-    this.updateCartBadge();
-    this.renderCart();
     this.renderMyOrders();
     this.renderMyMessages();
     this.renderMyQuotes();
     this.renderMyHistory();
-    this.showToast('✨ Todo el historial ha sido limpiado. ¡Listo para tu compra real!', 'success');
+    this.updateUserProfileBadges();
+    this.showToast('✨ Historial local limpiado.', 'success');
   },
 
   // --- Modal de Instrucciones de Pago ---

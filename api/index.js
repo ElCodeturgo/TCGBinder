@@ -530,145 +530,204 @@ function sendTelegramTextMessage(htmlText, inlineKeyboard = null, targetChatId =
 }
 
 function answerCallbackQuery(callbackQueryId, text = '') {
-  const token = settings.telegram.botToken;
-  if (!token || !callbackQueryId) return;
-  const postData = JSON.stringify({ callback_query_id: callbackQueryId, text });
-  const options = {
-    hostname: 'api.telegram.org',
-    port: 443,
-    path: `/bot${token}/answerCallbackQuery`,
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Content-Length': Buffer.byteLength(postData)
-    }
-  };
-  const req = https.request(options, () => {});
-  req.on('error', () => {});
-  req.write(postData);
-  req.end();
-}
-
-function syncOrderToFirebase(order) {
-  if (!order || !order.folio) return;
-  const postData = JSON.stringify(order);
-  const options = {
-    hostname: 'tcgbinderdb-default-rtdb.firebaseio.com',
-    port: 443,
-    path: `/orders/${order.folio}.json`,
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      'Content-Length': Buffer.byteLength(postData)
-    }
-  };
-  const req = https.request(options, () => {});
-  req.on('error', () => {});
-  req.write(postData);
-  req.end();
-}
-
-function syncOrderUpdateToFirebase(folio, status, extra = {}) {
-  if (!folio) return;
-  const postData = JSON.stringify({ status, updatedAt: new Date().toISOString(), ...extra });
-  const options = {
-    hostname: 'tcgbinderdb-default-rtdb.firebaseio.com',
-    port: 443,
-    path: `/orders/${folio}.json`,
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      'Content-Length': Buffer.byteLength(postData)
-    }
-  };
-  const req = https.request(options, () => {});
-  req.on('error', () => {});
-  req.write(postData);
-  req.end();
-}
-
-function restoreOrderStockInFirebase(items) {
-  if (!Array.isArray(items) || items.length === 0) return;
-  items.forEach((item) => {
-    const safeKey = String(item.id || item.code || '').replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
-    if (!safeKey) return;
-    const qty = parseInt(item.quantity, 10) || 1;
-    https.get(`https://tcgbinderdb-default-rtdb.firebaseio.com/inventory/${safeKey}.json`, (res) => {
-      let body = '';
-      res.on('data', c => body += c);
-      res.on('end', () => {
-        try {
-          const card = JSON.parse(body);
-          if (!card || typeof card !== 'object') return;
-          const copies = Array.isArray(card.vendorCopies) && card.vendorCopies.length > 0
-            ? card.vendorCopies
-            : [{ vendor: card.vendedor || 'Cesar', quantity: parseInt(card.stock, 10) || 0, dateAdded: new Date().toISOString() }];
-          copies[0].quantity = (parseInt(copies[0].quantity, 10) || 0) + qty;
-          const newStock = copies.reduce((s, cp) => s + (parseInt(cp.quantity, 10) || 0), 0);
-          const patchData = JSON.stringify({
-            stock: newStock,
-            vendorCopies: copies,
-            updatedAt: new Date().toISOString()
-          });
-          const req = https.request({
-            hostname: 'tcgbinderdb-default-rtdb.firebaseio.com',
-            port: 443,
-            path: `/inventory/${safeKey}.json`,
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(patchData) }
-          }, () => {});
-          req.on('error', () => {});
-          req.write(patchData);
-          req.end();
-        } catch (_) {}
-      });
-    }).on('error', () => {});
+  return new Promise((resolve) => {
+    const token = settings.telegram.botToken;
+    if (!token || !callbackQueryId) return resolve();
+    const postData = JSON.stringify({ callback_query_id: callbackQueryId, text: String(text || '').slice(0, 195) });
+    const options = {
+      hostname: 'api.telegram.org',
+      port: 443,
+      path: `/bot${token}/answerCallbackQuery`,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(postData)
+      }
+    };
+    const req = https.request(options, (res) => {
+      res.on('data', () => {});
+      res.on('end', () => resolve());
+    });
+    req.on('error', () => resolve());
+    req.write(postData);
+    req.end();
   });
 }
 
-function updateOrderStatus(folio, action, reason = '') {
+function clearTelegramInlineButtons(chatId, messageId) {
+  return new Promise((resolve) => {
+    const token = settings.telegram.botToken;
+    if (!token || !chatId || !messageId) return resolve();
+    const postData = JSON.stringify({
+      chat_id: chatId,
+      message_id: messageId,
+      reply_markup: { inline_keyboard: [] }
+    });
+    const options = {
+      hostname: 'api.telegram.org',
+      port: 443,
+      path: `/bot${token}/editMessageReplyMarkup`,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(postData)
+      }
+    };
+    const req = https.request(options, (res) => {
+      res.on('data', () => {});
+      res.on('end', () => resolve());
+    });
+    req.on('error', () => resolve());
+    req.write(postData);
+    req.end();
+  });
+}
+
+function syncOrderToFirebase(order) {
+  if (!order || !order.folio) return Promise.resolve(null);
+  return firebaseRequest('PUT', `/orders/${order.folio}.json`, order).catch(() => null);
+}
+
+function syncOrderUpdateToFirebase(folio, status, extra = {}) {
+  if (!folio) return Promise.resolve(null);
+  return firebaseRequest('PATCH', `/orders/${folio}.json`, {
+    status,
+    updatedAt: new Date().toISOString(),
+    ...extra
+  }).catch(() => null);
+}
+
+async function restoreOrderStockInFirebase(items) {
+  if (!Array.isArray(items) || items.length === 0) return;
+  for (const item of items) {
+    if (!item || item.isAuctionLot) continue;
+    const safeKey = String(item.id || item.code || '').replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
+    if (!safeKey) continue;
+    const qty = parseInt(item.quantity, 10) || 1;
+    try {
+      const card = await firebaseRequest('GET', `/inventory/${safeKey}.json`);
+      if (!card || typeof card !== 'object') continue;
+      const copies = Array.isArray(card.vendorCopies) && card.vendorCopies.length > 0
+        ? card.vendorCopies.map(cp => ({ ...cp }))
+        : [{ vendor: card.vendedor || 'Cesar', quantity: parseInt(card.stock, 10) || 0, dateAdded: new Date().toISOString() }];
+      copies[0].quantity = (parseInt(copies[0].quantity, 10) || 0) + qty;
+      const newStock = copies.reduce((s, cp) => s + (parseInt(cp.quantity, 10) || 0), 0);
+      await firebaseRequest('PATCH', `/inventory/${safeKey}.json`, {
+        stock: newStock,
+        vendorCopies: copies,
+        updatedAt: new Date().toISOString()
+      });
+    } catch (_) {}
+  }
+}
+
+async function findOrderLive(cleanFolio) {
+  let order = orders.find(o => String(o.folio || '').toUpperCase() === cleanFolio || String(o.folio || '').toUpperCase().includes(cleanFolio));
+  try {
+    const fbOrder = await firebaseRequest('GET', `/orders/${cleanFolio}.json`);
+    if (fbOrder && fbOrder.folio) {
+      if (order) {
+        Object.assign(order, fbOrder);
+      } else {
+        order = fbOrder;
+        orders.unshift(order);
+      }
+      return order;
+    }
+    if (!order) {
+      const allOrders = await firebaseRequest('GET', '/orders.json');
+      if (allOrders && typeof allOrders === 'object') {
+        const matched = Object.values(allOrders).find(o => o && o.folio && (String(o.folio).toUpperCase() === cleanFolio || String(o.folio).toUpperCase().includes(cleanFolio)));
+        if (matched) {
+          order = matched;
+          orders.unshift(order);
+        }
+      }
+    }
+  } catch (_) {}
+  return order || null;
+}
+
+async function updateOrderStatus(folio, action, reason = '') {
   const cleanFolio = (folio || '').replace(/^#/, '').trim().toUpperCase();
-  const order = orders.find(o => o.folio.toUpperCase() === cleanFolio || o.folio.toUpperCase().includes(cleanFolio));
-  if (!order) return { success: false, error: `Pedido ${folio} no encontrado.` };
+  const order = await findOrderLive(cleanFolio);
+  if (!order) return { success: false, error: `Pedido #${cleanFolio} no encontrado.` };
 
   const act = (action || '').toLowerCase().trim();
-  order.messages = order.messages || [];
+  order.messages = Array.isArray(order.messages) ? order.messages : [];
 
   if (act === 'validado' || act === 'aprobado' || act === 'confirmado' || act === 'autorizado') {
-    order.status = 'EN_PREPARACION';
-    order.validatedAt = new Date().toISOString();
-    order.messages.unshift({
-      id: `msg-${Date.now()}`,
-      timestamp: new Date().toISOString(),
-      title: '🎉 ¡Pago Validado con Éxito!',
-      text: `Tu comprobante para el pedido #${order.folio} por $${Number(order.total).toFixed(2)} MXN ha sido certificado y confirmado por el equipo de TCGBinder Tuxtepec. Tus cartas han entrado a fase de preparación y empaque en bodega.`,
-      type: 'success'
-    });
-    saveJSON(ORDERS_FILE, orders);
-    syncOrderUpdateToFirebase(order.folio, 'EN_PREPARACION');
+    if (order.status === 'CANCELADO' || order.status === 'PAGO_RECHAZADO') {
+      return { success: false, error: `El pedido #${order.folio} ya está cancelado y no se puede autorizar.` };
+    }
+    if (order.status === 'AUTORIZADA' || order.status === 'EN_PREPARACION' || order.status === 'PREPARADO' || order.status === 'LISTO' || order.status === 'ENTREGADO' || order.status === 'ENVIADO') {
+      return { success: true, alreadyProcessed: true, order, message: `El pedido #${order.folio} ya había sido autorizado (${order.status}).` };
+    }
 
-    sendTelegramTextMessage(`✅ <b>PEDIDO #${order.folio} VALIDADO</b>\n━━━━━━━━━━━━━━━━━━━━━━\n👤 <b>Cliente:</b> ${order.customerName}\n💰 <b>Total:</b> $${Number(order.total).toFixed(2)} MXN\n📦 <b>Estado:</b> EN PREPARACIÓN EN BODEGA TUXTEPEC\n📱 <i>Se notificó al cliente en la web en "Mis Pedidos".</i>`);
-    return { success: true, order, message: `Pedido #${order.folio} validado exitosamente.` };
+    const nextStatus = act === 'autorizado' ? 'AUTORIZADA' : 'EN_PREPARACION';
+    const nowIso = new Date().toISOString();
+    order.status = nextStatus;
+    order.validatedAt = nowIso;
+
+    const authMsg = {
+      id: `msg-${Date.now()}`,
+      timestamp: nowIso,
+      title: act === 'autorizado' ? '⚡ ¡Pedido Autorizado!' : '🎉 ¡Pago Validado con Éxito!',
+      text: act === 'autorizado'
+        ? `Tu pedido #${order.folio} por $${Number(order.total || 0).toFixed(2)} MXN ha sido autorizado por administración y enviado al PDV de Bodega Tuxtepec para su preparación.`
+        : `Tu comprobante para el pedido #${order.folio} por $${Number(order.total || 0).toFixed(2)} MXN ha sido certificado y confirmado por el equipo de TCGBinder Tuxtepec. Tus cartas han entrado a fase de preparación y empaque en bodega.`,
+      type: 'success',
+      folio: order.folio
+    };
+    order.messages.unshift(authMsg);
+    saveJSON(ORDERS_FILE, orders);
+
+    await syncOrderUpdateToFirebase(order.folio, nextStatus, {
+      validatedAt: nowIso,
+      messages: order.messages
+    });
+
+    const cEmail = order.customerEmail || order.email;
+    if (cEmail) {
+      try {
+        await firebaseRequest('PUT', `/userNotifications/${safeEmailKey(cEmail)}/${authMsg.id}.json`, {
+          ...authMsg,
+          read: false
+        });
+      } catch (_) {}
+    }
+
+    await sendTelegramTextMessage(`✅ <b>PEDIDO #${order.folio} ${act === 'autorizado' ? 'AUTORIZADO' : 'VALIDADO'}</b>\n━━━━━━━━━━━━━━━━━━━━━━\n👤 <b>Cliente:</b> ${order.customerName}\n💰 <b>Total:</b> $${Number(order.total || 0).toFixed(2)} MXN\n📦 <b>Estado en CRM:</b> ${nextStatus === 'AUTORIZADA' ? '⚡ AUTORIZADA (Lista para preparar en PDV)' : '👨‍🍳 EN PREPARACIÓN'}\n📱 <i>Sincronizado en tiempo real con CRMTux y notificado al cliente.</i>`);
+    return { success: true, order, message: `Pedido #${order.folio} autorizado y sincronizado con el CRM.` };
   }
 
   if (act === 'rechazado' || act === 'cancelado') {
-    order.status = 'CANCELADO';
-    order.rejectedAt = new Date().toISOString();
-    order.rejectionReason = reason || (act === 'cancelado' ? 'Cancelado por administración' : 'No se localizó la transferencia en Banxico CEP');
-
-    // Regresar inventario a bodega
-    for (const item of (order.items || [])) {
-      const card = inventory.find(c => c.id === item.id);
-      if (card) {
-        card.stock += (item.quantity || 1);
-      }
+    const alreadyReturned = Boolean(order.stockReturned);
+    if (order.status === 'CANCELADO' && alreadyReturned) {
+      return { success: true, alreadyProcessed: true, order, message: `El pedido #${order.folio} ya estaba cancelado.` };
     }
-    saveJSON(INVENTORY_FILE, inventory);
-    syncDeductionToGoogleSheet(order.items, true);
+
+    const nowIso = new Date().toISOString();
+    order.status = 'CANCELADO';
+    order.rejectedAt = nowIso;
+    order.cancelledAt = nowIso;
+    order.stockReturned = true;
+    order.rejectionReason = reason || (act === 'cancelado' ? 'Cancelado por administración' : 'Rechazado por administración desde Telegram');
+
+    if (!alreadyReturned) {
+      for (const item of (order.items || [])) {
+        const card = inventory.find(c => c.id === item.id);
+        if (card) {
+          card.stock += (item.quantity || 1);
+        }
+      }
+      saveJSON(INVENTORY_FILE, inventory);
+      await restoreOrderStockInFirebase(order.items);
+    }
 
     const cancelMsg = {
       id: `msg-${Date.now()}`,
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
       title: `❌ Pedido #${order.folio} Cancelado`,
       text: `Tu pedido #${order.folio} por $${Number(order.total || 0).toFixed(2)} MXN fue cancelado (${order.rejectionReason}) y las cartas apartadas regresaron al inventario de bodega. Si tienes dudas, contáctanos por WhatsApp al +52 1 229 210 5146.`,
       type: 'error',
@@ -676,38 +735,47 @@ function updateOrderStatus(folio, action, reason = '') {
     };
     order.messages.unshift(cancelMsg);
     saveJSON(ORDERS_FILE, orders);
-    restoreOrderStockInFirebase(order.items);
-    syncOrderUpdateToFirebase(order.folio, 'CANCELADO', { 
+
+    await syncOrderUpdateToFirebase(order.folio, 'CANCELADO', {
       stockReturned: true,
-      messages: order.messages 
+      rejectedAt: nowIso,
+      cancelledAt: nowIso,
+      rejectionReason: order.rejectionReason,
+      messages: order.messages
     });
 
     // Enviar notificación instantánea a userNotifications para el cliente en la web
     const cEmail = order.customerEmail || order.email;
     if (cEmail) {
-      const emailKey = cEmail.replace(/[\/\.\$#\[\]\s]/g, '_').toLowerCase();
       try {
-        firebaseRequest('PUT', `/userNotifications/${emailKey}/${cancelMsg.id}.json`, {
+        await firebaseRequest('PUT', `/userNotifications/${safeEmailKey(cEmail)}/${cancelMsg.id}.json`, {
           ...cancelMsg,
           read: false
         });
       } catch (_) {}
     }
 
-    sendTelegramTextMessage(`❌ <b>PEDIDO #${order.folio} CANCELADO</b>\n━━━━━━━━━━━━━━━━━━━━━━\n👤 <b>Cliente:</b> ${order.customerName}\n⚠️ <b>Motivo:</b> ${order.rejectionReason}\n📦 <b>Inventario:</b> Cartas devueltas al stock de bodega automáticamente.\n📱 <i>Se notificó al cliente en la web en "Mis Pedidos".</i>`);
-    return { success: true, order, message: `Pedido #${order.folio} cancelado e inventario restablecido.` };
+    await sendTelegramTextMessage(`❌ <b>PEDIDO #${order.folio} CANCELADO</b>\n━━━━━━━━━━━━━━━━━━━━━━\n👤 <b>Cliente:</b> ${order.customerName}\n⚠️ <b>Motivo:</b> ${order.rejectionReason}\n📦 <b>Inventario:</b> Cartas devueltas al stock de bodega automáticamente.\n📱 <i>Sincronizado en tiempo real con CRMTux y notificado al cliente.</i>`);
+    return { success: true, order, message: `Pedido #${order.folio} cancelado, stock devuelto y sincronizado con el CRM.` };
   }
 
   if (act === 'entregado' || act === 'enviado') {
-    order.status = act === 'entregado' ? 'ENTREGADO' : 'ENVIADO';
+    const finalStatus = act === 'entregado' ? 'ENTREGADO' : 'ENVIADO';
+    const nowIso = new Date().toISOString();
+    order.status = finalStatus;
+    order.deliveredAt = nowIso;
     order.messages.unshift({
       id: `msg-${Date.now()}`,
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
       title: act === 'entregado' ? '📦 ¡Pedido Entregado en Tienda!' : '🚚 ¡Pedido Enviado en Camino!',
-      text: `Tu pedido #${order.folio} ha sido ${act === 'entregado' ? 'entregado personalmente en bodega Tuxtepec' : 'despachado con número de guía oficial'}. ¡Gracias por confiar en TCGBinder!`,
-      type: 'info'
+      text: `Tu pedido #${order.folio} ha sido ${act === 'entregado' ? 'entregado personalmente en bodega Tuxtepec' : 'despachado con número de guía oficial'}. ¡Gracias por tu confianza!`,
+      type: 'success'
     });
     saveJSON(ORDERS_FILE, orders);
+    await syncOrderUpdateToFirebase(order.folio, finalStatus, {
+      deliveredAt: nowIso,
+      messages: order.messages
+    });
     return { success: true, order };
   }
 
@@ -1164,7 +1232,7 @@ async function handleRequest(req, res) {
     const telegramResult = await sendTelegramNotification(newOrder);
 
     // Sincronizar pedido con Firebase Realtime Database para el PDV (CRMTux)
-    syncOrderToFirebase(newOrder);
+    await syncOrderToFirebase(newOrder);
 
     // Marcar subastas ganadas como pagadas/ordenadas para que no expiren a las 48h
     for (const aucId of paidAuctionIds) {
@@ -1275,7 +1343,7 @@ async function handleRequest(req, res) {
   if (reqUrl.pathname === '/api/orders/update-status' && req.method === 'POST') {
     const payload = await parseBody(req);
     const { folio, action, reason } = payload;
-    const result = updateOrderStatus(folio, action, reason);
+    const result = await updateOrderStatus(folio, action, reason);
     if (!result.success) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(result));
@@ -1401,34 +1469,42 @@ async function handleRequest(req, res) {
       const matchAprobar = text.match(/\/(?:aprobar|autorizar)(?:@\w+)?\s+#?([A-Za-z0-9-]+)/i);
       const matchPedido = text.match(/\/pedido(?:@\w+)?\s+#?([A-Za-z0-9-]+)\s+(validado|rechazado|aprobado|entregado|cancelado|autorizado)/i);
       if (matchCancelar) {
-        updateOrderStatus(matchCancelar[1], 'rechazado');
+        await updateOrderStatus(matchCancelar[1], 'rechazado');
       } else if (matchAprobar) {
-        updateOrderStatus(matchAprobar[1], 'autorizado');
+        await updateOrderStatus(matchAprobar[1], 'autorizado');
       } else if (matchPedido) {
-        updateOrderStatus(matchPedido[1], matchPedido[2]);
+        await updateOrderStatus(matchPedido[1], matchPedido[2]);
       }
     }
     if (upd.callback_query && upd.callback_query.data) {
       const data = upd.callback_query.data;
       const cbId = upd.callback_query.id;
+      const msgChatId = upd.callback_query.message?.chat?.id;
+      const msgId = upd.callback_query.message?.message_id;
+
+      let result = null;
       if (data.startsWith('auth_order_')) {
         const folio = data.replace('auth_order_', '');
-        updateOrderStatus(folio, 'autorizado');
-        answerCallbackQuery(cbId, `✅ ¡Pedido #${folio} AUTORIZADO! Mandado al PDV.`);
+        result = await updateOrderStatus(folio, 'autorizado');
+        await answerCallbackQuery(cbId, result.success ? `✅ ¡Pedido #${folio} AUTORIZADO! Actualizado en CRM.` : `⚠️ ${result.error}`);
       } else if (data.startsWith('reject_order_')) {
         const folio = data.replace('reject_order_', '');
-        updateOrderStatus(folio, 'rechazado');
-        answerCallbackQuery(cbId, `❌ Pedido #${folio} Rechazado.`);
+        result = await updateOrderStatus(folio, 'rechazado');
+        await answerCallbackQuery(cbId, result.success ? `❌ Pedido #${folio} Rechazado y actualizado en CRM.` : `⚠️ ${result.error}`);
       } else if (data.startsWith('val_')) {
         const folio = data.replace('val_', '');
-        updateOrderStatus(folio, 'validado');
-        answerCallbackQuery(cbId, `✅ Pago #${folio} Validado.`);
+        result = await updateOrderStatus(folio, 'validado');
+        await answerCallbackQuery(cbId, result.success ? `✅ Pago #${folio} Validado y actualizado en CRM.` : `⚠️ ${result.error}`);
       } else if (data.startsWith('rej_')) {
         const folio = data.replace('rej_', '');
-        updateOrderStatus(folio, 'rechazado');
-        answerCallbackQuery(cbId, `❌ Pedido #${folio} Rechazado.`);
+        result = await updateOrderStatus(folio, 'rechazado');
+        await answerCallbackQuery(cbId, result.success ? `❌ Pedido #${folio} Rechazado y actualizado en CRM.` : `⚠️ ${result.error}`);
       } else {
-        answerCallbackQuery(cbId, 'Procesando acción...');
+        await answerCallbackQuery(cbId, 'Procesando acción...');
+      }
+
+      if (result && result.success && msgChatId && msgId) {
+        await clearTelegramInlineButtons(msgChatId, msgId);
       }
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -2090,7 +2166,7 @@ function pollTelegramUpdates() {
   https.get(reqUrl, (res) => {
     let raw = '';
     res.on('data', chunk => raw += chunk);
-    res.on('end', () => {
+    res.on('end', async () => {
       isPollingTelegram = false;
       try {
         const json = JSON.parse(raw);
@@ -2113,7 +2189,7 @@ function pollTelegramUpdates() {
                   console.log(`[Telegram] Nuevo chat ID vinculado: ${fromChatId}`);
                 }
                 const statusMsg = `🤖 <b>¡TCGBinder Bot Activo y Conectado!</b>\n━━━━━━━━━━━━━━━━━━━━━━\n📍 <b>Bodega:</b> Tuxtepec, Oaxaca (C.P. 68314)\n📡 <b>Canal Vinculado:</b> <code>${fromChatId}</code> (${chatTitle})\n📦 <b>Cartas en Catálogo:</b> ${inventory.length}\n\n<b>Comandos disponibles:</b>\n• <code>/cancelar &lt;folio&gt;</code> — Cancela pedido y regresa cartas al stock de inmediato.\n• <code>/pedido &lt;folio&gt; Validado</code> — Aprueba el pedido y manda a empaque.\n• <code>/pedido &lt;folio&gt; Cancelado</code> — Cancela pedido y regresa inventario.\n• <code>/status</code> — Comprueba estado de conexión.\n\n✅ <i>Este canal está configurado para recibir alertas en tiempo real con botones de 1-clic.</i>`;
-                sendTelegramTextMessage(statusMsg, null, fromChatId);
+                await sendTelegramTextMessage(statusMsg, null, fromChatId);
               }
 
               // 1. Mensajes de texto con comandos
@@ -2124,16 +2200,16 @@ function pollTelegramUpdates() {
               if (matchCancelar) {
                 const folio = matchCancelar[1];
                 console.log(`[Telegram] Ejecutando comando /cancelar ${folio}`);
-                updateOrderStatus(folio, 'rechazado');
+                await updateOrderStatus(folio, 'rechazado');
               } else if (matchAprobar) {
                 const folio = matchAprobar[1];
                 console.log(`[Telegram] Ejecutando comando /aprobar ${folio}`);
-                updateOrderStatus(folio, 'autorizado');
+                await updateOrderStatus(folio, 'autorizado');
               } else if (matchPedido) {
                 const folio = matchPedido[1];
                 const action = matchPedido[2];
                 console.log(`[Telegram] Ejecutando comando /pedido ${folio} ${action}`);
-                updateOrderStatus(folio, action);
+                await updateOrderStatus(folio, action);
               }
             }
 
@@ -2142,20 +2218,39 @@ function pollTelegramUpdates() {
               const newChatId = String(upd.my_chat_member.chat.id);
               settings.telegram.chatId = newChatId;
               saveJSON(SETTINGS_FILE, settings);
-              sendTelegramTextMessage(`🤖 <b>¡TCGBinder Bot Vinculado al Grupo!</b>\n━━━━━━━━━━━━━━━━━━━━━━\nEste grupo (<code>${newChatId}</code>) recibirá todas las notificaciones y botones de validación de pedidos de TCGBinder Tuxtepec.`, null, newChatId);
+              await sendTelegramTextMessage(`🤖 <b>¡TCGBinder Bot Vinculado al Grupo!</b>\n━━━━━━━━━━━━━━━━━━━━━━\nEste grupo (<code>${newChatId}</code>) recibirá todas las notificaciones y botones de validación de pedidos de TCGBinder Tuxtepec.`, null, newChatId);
             }
 
             // 2. Botón interactivo presionado en Telegram
             if (upd.callback_query && upd.callback_query.data) {
               const data = upd.callback_query.data;
               const cbId = upd.callback_query.id;
+              const msgChatId = upd.callback_query.message?.chat?.id;
+              const msgId = upd.callback_query.message?.message_id;
               console.log(`[Telegram] Botón presionado: ${data} por ${upd.callback_query.from?.first_name || 'Admin'}`);
-              answerCallbackQuery(cbId, `Procesando acción...`);
 
-              if (data.startsWith('val_')) {
-                updateOrderStatus(data.replace('val_', ''), 'validado');
+              let result = null;
+              if (data.startsWith('auth_order_')) {
+                const folio = data.replace('auth_order_', '');
+                result = await updateOrderStatus(folio, 'autorizado');
+                await answerCallbackQuery(cbId, result.success ? `✅ Pedido #${folio} Autorizado y actualizado en CRM.` : `⚠️ ${result.error}`);
+              } else if (data.startsWith('reject_order_')) {
+                const folio = data.replace('reject_order_', '');
+                result = await updateOrderStatus(folio, 'rechazado');
+                await answerCallbackQuery(cbId, result.success ? `❌ Pedido #${folio} Rechazado y actualizado en CRM.` : `⚠️ ${result.error}`);
+              } else if (data.startsWith('val_')) {
+                const folio = data.replace('val_', '');
+                result = await updateOrderStatus(folio, 'validado');
+                await answerCallbackQuery(cbId, result.success ? `✅ Pago #${folio} Validado.` : `⚠️ ${result.error}`);
               } else if (data.startsWith('rej_')) {
-                updateOrderStatus(data.replace('rej_', ''), 'rechazado');
+                const folio = data.replace('rej_', '');
+                result = await updateOrderStatus(folio, 'rechazado');
+                await answerCallbackQuery(cbId, result.success ? `❌ Pedido #${folio} Rechazado.` : `⚠️ ${result.error}`);
+              } else {
+                await answerCallbackQuery(cbId, 'Procesando acción...');
+              }
+              if (result && result.success && msgChatId && msgId) {
+                await clearTelegramInlineButtons(msgChatId, msgId);
               }
             }
           }

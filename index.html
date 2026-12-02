@@ -991,11 +991,8 @@ MainDeck:
             <button type="button" class="btn-deck-add-cart" id="btnDeckAddCart" onclick="app.addQuotedCardsToCart()">
               🛒 Agregar Disponibles al Carrito (<span id="deckAddCartCount">0</span> cartas)
             </button>
-            <button type="button" class="btn-deck-send-quote" id="btnDeckSendQuote" onclick="app.openSubmitQuoteModal()">
-              📤 Enviar Cotización a Tienda
-            </button>
             <button type="button" class="btn-deck-whatsapp" id="btnDeckWhatsApp" onclick="app.askDeckMissingWhatsApp()">
-              📲 Faltantes Sobre Pedido (WhatsApp)
+              📲 Cotizar Faltantes por WhatsApp
             </button>
           </div>
         </div>
@@ -1214,7 +1211,7 @@ MainDeck:
             <h4>📦 Seguimiento de Pedidos y Validación de Pagos</h4>
             <div style="display:flex; gap:0.5rem; align-items:center;">
               <button type="button" class="btn-refresh-sm" onclick="app.refreshMyOrders()">🔄 Actualizar Estatus</button>
-              <button type="button" class="btn-refresh-sm" style="background:rgba(239,68,68,0.15); border-color:rgba(239,68,68,0.35); color:#fca5a5;" onclick="app.clearClientHistory()">🧹 Limpiar Todo</button>
+              <button type="button" class="btn-refresh-sm" style="background:rgba(239,68,68,0.15); border-color:rgba(239,68,68,0.35); color:#fca5a5;" onclick="app.clearClientHistory()">🧹 Limpiar Historial</button>
             </div>
           </div>
           <div id="myOrdersListContainer" class="orders-list-container">
@@ -1250,7 +1247,7 @@ MainDeck:
           <div class="profile-pane-header">
             <h4>📜 Historial de Compras Completadas</h4>
             <button type="button" class="btn-refresh-sm" style="color:var(--rose); border-color:rgba(239,68,68,0.3);" onclick="app.clearClientHistory()">
-              🧹 Limpiar historial de prueba
+              🧹 Limpiar Historial
             </button>
           </div>
           <div id="myHistoryContainer" class="history-list-container">
