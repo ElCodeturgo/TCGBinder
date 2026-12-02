@@ -2838,7 +2838,7 @@ const app = {
 
         <div class="spotlight-meta-line">
           <span><strong>Set:</strong> ${card.expansion || card.set}</span>
-          <span><strong>Juego:</strong> Riftbound TCG</span>
+          <span><strong>Juego:</strong> ${card.tcg || 'Riftbound'} TCG</span>
         </div>
 
         <div class="spotlight-stock-line">
